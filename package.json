@@ -1,0 +1,26 @@
+{
+  "name": "attendance-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "node --watch next-server.mjs",
+    "build": "next build",
+    "start": "NODE_ENV=production node next-server.mjs",
+    "test": "node --test",
+    "check": "node --check next-server.mjs && node --check server.mjs && node --check public/app.js && node --check public/sw.js"
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "express": "5.3.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
+  }
+}
