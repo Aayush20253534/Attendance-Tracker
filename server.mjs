@@ -22,6 +22,14 @@ function validateName(name) {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw failure(400, 'Enter a name between 1 and 100 characters.');
   return name.trim();
 }
+function validateSemesterRange(startMonth, endMonth, optional = false) {
+  if (optional && startMonth == null && endMonth == null) return [null,null];
+  const valid = month => typeof month === 'string' && month.length === 7 &&
+    /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) && !month.startsWith('0000-');
+  if (!valid(startMonth) || !valid(endMonth)) throw failure(400,'Enter both a valid start month and a valid end month.');
+  if (startMonth > endMonth) throw failure(400,'The end month cannot be before the start month.');
+  return [startMonth,endMonth];
+}
 function validateTarget(target) {
   if (!Number.isInteger(target) || target < 1 || target > 100) throw failure(400, 'Enter an attendance target between 1 and 100.');
   return target;
@@ -221,7 +229,7 @@ export async function createApp(options = {}) {
   api.get('/data', async (req,res)=>{
     const user=await signedIn(req);
     const [semesters,subjects,entries]=await Promise.all([
-      rows(db,'SELECT id,name FROM attendance_private.semesters WHERE owner=$1 ORDER BY created_at DESC,id',user.id),
+      rows(db,'SELECT id,name,start_month AS "startMonth",end_month AS "endMonth" FROM attendance_private.semesters WHERE owner=$1 ORDER BY created_at DESC,id',user.id),
       rows(db,'SELECT id,semester_id AS "semesterId",name,target FROM attendance_private.subjects WHERE owner=$1 ORDER BY name,id',user.id),
       rows(db,`SELECT id,subject_id AS "subjectId", to_char(lesson_date,'YYYY-MM-DD') AS date,status
          FROM attendance_private.entries WHERE owner=$1 ORDER BY lesson_date DESC,created_at DESC,id`,user.id),
@@ -238,9 +246,16 @@ export async function createApp(options = {}) {
     res.status(status).json(data ?? {ok:true});
   };
   api.post('/semesters', mutation(async (tx,user,b)=>{
-    await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name) VALUES ($1,$2,$3)
-      ON CONFLICT(owner,id) DO NOTHING`,[user.id,validateId(b.id),validateName(b.name)]);
+    const months=validateSemesterRange(b.startMonth,b.endMonth,true);
+    await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name,start_month,end_month) VALUES ($1,$2,$3,$4,$5)
+      ON CONFLICT(owner,id) DO NOTHING`,[user.id,validateId(b.id),validateName(b.name),...months]);
   },{status:201}));
+  api.put('/semesters/:id', mutation(async (tx,user,b,req)=>{
+    const months=validateSemesterRange(b.startMonth,b.endMonth);
+    await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name,start_month,end_month) VALUES ($1,$2,$3,$4,$5)
+      ON CONFLICT(owner,id) DO UPDATE SET name=excluded.name,start_month=excluded.start_month,end_month=excluded.end_month`,
+      [user.id,validateId(req.params.id),validateName(b.name),...months]);
+  }));
   api.post('/subjects', mutation(async (tx,user,b)=>{
     const id=validateId(b.id),semesterId=validateId(b.semesterId),name=validateName(b.name);
     const target=b.target==null ? null : validateTarget(b.target);

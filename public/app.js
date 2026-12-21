@@ -46,6 +46,7 @@ let busy = false;
 let mode = 'login';
 let activeSemester = '';
 let route = null;
+let historySemester = '';
 let selectedDay = '';
 let filterSubject = '';
 let month = new Date();
@@ -65,7 +66,29 @@ const allowedTabs = ['today','semesters','history','settings'];
 const navLabels = ['Today','Semesters','History','Settings'];
 const navIcons = ['home','stack','calendar','gear'];
 function ymd(d = new Date()) {
-  return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+  return [String(d.getFullYear()).padStart(4,'0'), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+}
+const validMonth = value => typeof value==='string' && /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(value) && value.slice(0,4)!=='0000';
+function monthDate(value) { return new Date(`${value}-01T12:00:00`); }
+function monthText(value) { return monthDate(value).toLocaleDateString(undefined,{month:'short',year:'numeric'}); }
+function semesterDates(sem) {
+  if (!validMonth(sem?.startMonth) || !validMonth(sem?.endMonth)) return 'Dates not set';
+  if (sem.startMonth===sem.endMonth) return monthText(sem.startMonth);
+  return `${monthText(sem.startMonth)} – ${monthText(sem.endMonth)}`;
+}
+function setHistorySemester(sem) {
+  historySemester=sem?.id||'';
+  selectedDay='';filterSubject='';
+  const today=ymd().slice(0,7);
+  const dated=validMonth(sem?.startMonth)&&validMonth(sem?.endMonth);
+  const ids=!dated&&sem?new Set(data.subjects.filter(s=>s.semesterId===sem.id).map(s=>s.id)):null;
+  const recent=ids?data.entries.reduce((date,e)=>ids.has(e.subjectId)&&e.date>date?e.date:date,'').slice(0,7):'';
+  const initial=dated?(today<sem.startMonth?sem.startMonth:today>sem.endMonth?sem.endMonth:today):(validMonth(recent)?recent:today);
+  month=monthDate(initial);
+}
+function setActiveSemester(id) {
+  activeSemester=id;
+  historySemester='';
 }
 function dateText(s) {
   return new Date(`${s}T12:00:00`).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
@@ -148,9 +171,9 @@ function today() {
 }
 function semesters() {
   const sem = semester(), subjects=visibleSubjects();
-  return `<h1>Semesters</h1><section class="section"><div class="semesters">${data.semesters.map(s=>`<button type="button" class="linkrow ${sem?.id===s.id?'active':''}" data-action="choose-semester" data-id="${attr(s.id)}" aria-pressed="${sem?.id===s.id}"><span class="identity">${icon('school')}<strong>${esc(s.name)}</strong></span>${sem?.id===s.id?icon('check'):icon('right')}</button>`).join('')}</div>
+  return `<h1>Semesters</h1><section class="section"><div class="semesters">${data.semesters.map(s=>`<button type="button" class="linkrow ${sem?.id===s.id?'active':''}" data-action="choose-semester" data-id="${attr(s.id)}" aria-pressed="${sem?.id===s.id}"><span class="identity">${icon('school')}<span><strong>${esc(s.name)}</strong><small class="subtle semester-dates">${esc(semesterDates(s))}</small></span></span>${sem?.id===s.id?icon('check'):icon('right')}</button>`).join('')}</div>
     ${plainBtn('add-semester','Add semester','primary wide','plus')}</section>
-    ${sem?`<section class="section"><h2>Subjects</h2>${subjects.length?`<div class="subject-list">${subjects.map(s=>{
+    ${sem?`<section class="section"><div class="section-title"><h2>Subjects</h2>${plainBtn('edit-semester','Edit semester','outline','pencil')}</div>${subjects.length?`<div class="subject-list">${subjects.map(s=>{
       const n=tally(data.entries.filter(e=>e.subjectId===s.id));
       return `<a class="card subject-card" href="/subject/${attr(s.id)}"><span class="row"><span class="identity">${icon('subject')}<strong>${esc(s.name)}</strong></span><strong>${n.percent}%</strong></span><meter min="0" max="100" low="${s.target ?? data.target}" optimum="100" value="${n.percent}" aria-label="Attendance percentage"></meter><small class="subtle">${n.total?`${n.p} attended of ${n.total}`:'No classes yet'}</small></a>`;
     }).join('')}</div>`:empty('No subjects yet','Keep each subject’s attendance separate.')}${plainBtn('add-subject','Add subject','outline wide','plus')}</section>`:''}`;
@@ -185,15 +208,25 @@ function subject(id) {
     </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2><button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button></div>${records(entries,false)}</section>`;
 }
 function historyPage() {
-  const yr=month.getFullYear(), mo=month.getMonth(), start=new Date(yr,mo,1), days=new Date(yr,mo+1,0).getDate(), prefix=ymd(start).slice(0,7);
-  const scoped=data.entries.filter(e=>e.date.startsWith(prefix)&&(!filterSubject||e.subjectId===filterSubject));
+  const sem=data.semesters.find(s=>s.id===historySemester)||semester();
+  if((sem?.id||'')!==historySemester) setHistorySemester(sem);
+  const subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
+  const subjectIds=new Set(subjects.map(s=>s.id));
+  if(filterSubject && !subjectIds.has(filterSubject)) filterSubject='';
+  const start=new Date(month);start.setDate(1);
+  const mo=start.getMonth(), last=new Date(start);
+  last.setMonth(mo+1,0);
+  const days=last.getDate(), prefix=ymd(start).slice(0,7);
+  const scoped=data.entries.filter(e=>subjectIds.has(e.subjectId)&&e.date.startsWith(prefix)&&(!filterSubject||e.subjectId===filterSubject));
   const rows=scoped.filter(e=>!selectedDay||e.date===selectedDay).sort(latest);
-  return `<h1>History</h1><div class="history-calendar"><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
+  return `<h1>History</h1><div class="history-calendar"><div class="history-semester">
+  <label class="field"><span>Semester</span><select id="history-semester" aria-label="History semester" ${sem?'':'disabled'}>${sem?data.semesters.map(s=>`<option value="${attr(s.id)}" ${s.id===sem.id?'selected':''}>${esc(s.name)}</option>`).join(''):'<option>No semesters yet</option>'}</select></label>
+  ${sem?`<small class="subtle semester-dates">${esc(semesterDates(sem))}</small>`:''}</div><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
   <div class="calendar card" aria-label="Attendance calendar">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>`<span class="weekday">${x}</span>`).join('')}${'<span></span>'.repeat(start.getDay())}${Array.from({length:days},(_,i)=>{
-    const day=ymd(new Date(yr,mo,i+1));const matches=scoped.filter(e=>e.date===day);
+    const dayDate=new Date(start);dayDate.setDate(i+1);const day=ymd(dayDate);const matches=scoped.filter(e=>e.date===day);
     return `<button type="button" class="day ${matches.length?'has':''} ${matches.length&&matches.every(e=>e.status==='absent')?'absent-day':''}" data-action="choose-day" data-date="${day}" aria-label="${dateText(day)}, ${matches.length} classes" aria-pressed="${selectedDay===day}">${i+1}</button>`;
   }).join('')}</div></div>
-  <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject"><option value="">All subjects</option>${data.subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)} · ${esc(data.semesters.find(x=>x.id===s.semesterId)?.name||'')}</option>`).join('')}</select></div>
+  <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject" ${sem?'':'disabled'}><option value="">All subjects</option>${subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
   ${records(rows)}</div>`;
 }
 function setting(action,label,glyph,end='',style='') {
@@ -234,6 +267,7 @@ function resetSession(message='') {
   requestEpoch+=1;
   removeSaved(user?.id);
   user=null; data=emptyData(); queue=[]; trusted=false; online=false; activeSemester=''; adminUsers=null; adminError=''; adminSearch=''; verifiedAt=0; processing=null;
+  setHistorySemester(null);
   mode='login'; authError=message;
   toast.replaceChildren();
   if (dialog.open) dialog.close();
@@ -466,23 +500,36 @@ async function act(action,button) {
     }
     case 'close-dialog': dialog.close();break;
     case 'account': openModal('Account',`<p><strong>Email</strong><br>${esc(user.email)}</p><p class="small">Your semesters and attendance are private to this account.</p>`);break;
-    case 'add-semester':
+    case 'add-semester': case 'edit-semester': {
       onlineOnly();
-      openModal('Add semester',`<label class="field">Semester name<input name="name" required maxlength="80" placeholder="e.g. Semester 3"></label>${submit('Save semester')}`,async fields=>{
-        const id=crypto.randomUUID();await api('/api/semesters','POST',{id,name:fields.get('name').trim()});
-        activeSemester=id;await refreshData();setRoute('/semesters');
+      const edit=action==='edit-semester';
+      const selected=edit?semester():null;
+      if(edit&&!selected)break;
+      const id=selected?.id||crypto.randomUUID();
+      openModal(edit?'Edit semester':'Add semester',`<label class="field">Semester name<input name="name" required maxlength="80" placeholder="e.g. Semester 3" value="${attr(selected?.name)}"></label>
+        <div class="semester-months"><label class="field">Start month<input name="startMonth" aria-label="Start month" type="month" placeholder="YYYY-MM" pattern="[0-9]{4}-(0[1-9]|1[0-2])" required value="${attr(selected?.startMonth)}"></label>
+        <label class="field">End month<input name="endMonth" aria-label="End month" type="month" placeholder="YYYY-MM" pattern="[0-9]{4}-(0[1-9]|1[0-2])" required value="${attr(selected?.endMonth)}"></label></div>
+        <p class="small subtle">Start and end months are inclusive.</p>${submit('Save semester')}`,async fields=>{
+        const name=String(fields.get('name')).trim(),startMonth=fields.get('startMonth'),endMonth=fields.get('endMonth');
+        if(!name)throw new Error('Enter a semester name.');
+        if(!validMonth(startMonth)||!validMonth(endMonth))throw new Error('Enter a valid start and end month (YYYY-MM).');
+        if(endMonth<startMonth)throw new Error('End month must be the same as or after start month.');
+        try{await api(`/api/semesters/${encodeURIComponent(id)}`,'PUT',{name,startMonth,endMonth});}
+        catch(e){if(e.status===404&&e.message==='Not found.')throw new Error('The server hasn’t received the semester dates update yet. Try again after the deployment finishes.');throw e;}
+        setActiveSemester(id);await refreshData();setRoute('/semesters');
       });break;
+    }
     case 'add-subject':
       onlineOnly();
       openModal('Add subject',`<label class="field">Subject name<input name="name" required maxlength="80" placeholder="e.g. Data Structures"></label><label class="field">Subject target (%) <span class="small subtle">Optional. Leave blank to use your account target.</span><input type="number" name="target" min="1" max="100" step="1" placeholder="${data.target}"></label>${submit('Save subject')}`,async fields=>{
         const target=fields.get('target');await api('/api/subjects','POST',{id:crypto.randomUUID(),semesterId:semester().id,name:fields.get('name').trim(),...(target?{target:Number(target)}:{})});await refreshData();
       });break;
-    case 'choose-semester': activeSemester=button.dataset.id;save();render();break;
+    case 'choose-semester': setActiveSemester(button.dataset.id);save();render();break;
     case 'mark-present': case 'mark-absent':
       button.disabled=true;try{await mark(button.dataset.id,action.slice(5));}finally{button.disabled=false;}break;
     case 'choose-day': {const day=button.dataset.date;selectedDay=day===selectedDay?'':day;render();break;}
     case 'previous-month': case 'next-month':
-      month=new Date(month.getFullYear(),month.getMonth()+(action==='previous-month'?-1:1),1);selectedDay='';render();break;
+      {const next=new Date(month);next.setMonth(next.getMonth()+(action==='previous-month'?-1:1),1);if(next.getFullYear()<1||next.getFullYear()>9999)break;month=next;selectedDay='';render();break;}
     case 'new-entry': entryEditor(button.dataset.id);break;
     case 'edit-entry': {const e=data.entries.find(e=>e.id===button.dataset.id);if(e)entryEditor(e.subjectId,e);break;}
     case 'change-target':
@@ -551,7 +598,8 @@ app.addEventListener('submit',async event=>{
   }
 });
 app.addEventListener('change',event=>{
-  if(event.target.id==='semester-select'){activeSemester=event.target.value;save();render();}
+  if(event.target.id==='semester-select'){setActiveSemester(event.target.value);save();render();}
+  if(event.target.id==='history-semester'){setHistorySemester(data.semesters.find(s=>s.id===event.target.value));render();app.querySelector('#history-semester')?.focus();}
   if(event.target.id==='history-filter'){filterSubject=event.target.value;render();}
 });
 app.addEventListener('input',event=>{

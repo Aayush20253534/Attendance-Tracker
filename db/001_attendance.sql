@@ -17,6 +17,24 @@ CREATE TABLE IF NOT EXISTS attendance_private.semesters (
   owner uuid NOT NULL REFERENCES attendance_private.users(id) ON DELETE CASCADE, id uuid NOT NULL, name text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT current_timestamp, PRIMARY KEY(owner,id)
 );
+ALTER TABLE attendance_private.semesters
+  ADD COLUMN IF NOT EXISTS start_month text,
+  ADD COLUMN IF NOT EXISTS end_month text;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'attendance_private.semesters'::regclass AND conname = 'semester_month_range'
+  ) THEN
+    ALTER TABLE attendance_private.semesters ADD CONSTRAINT semester_month_range CHECK (
+      (start_month IS NULL AND end_month IS NULL) OR
+      (start_month IS NOT NULL AND end_month IS NOT NULL AND
+       start_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' AND end_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' AND
+       start_month !~ '^0000-' AND end_month !~ '^0000-' AND start_month <= end_month)
+    );
+  END IF;
+END
+$$;
 CREATE TABLE IF NOT EXISTS attendance_private.subjects (
   owner uuid NOT NULL, id uuid NOT NULL, semester_id uuid NOT NULL, name text NOT NULL,
   target integer CHECK (target BETWEEN 1 AND 100),

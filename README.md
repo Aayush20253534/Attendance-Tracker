@@ -39,6 +39,12 @@ Sign in normally, then open **Settings → Admin**. The console lists registered
 3. Set Render’s `APP_ORIGIN` to the exact public Vercel production origin and redeploy Render. Use that Vercel origin for sign-in; the backend permits a single sign-in origin. Leave database and admin secrets on Render only.
 4. Verify `/api/health` through Vercel, then sign in, refresh, and check that the session remains active. Do not add this proxy variable to Render for an all-in-one deployment.
 
+## Semesters and history
+
+- Choose a start month and end month when creating a semester. A one-month semester is allowed. Use **Edit semester** to set a period for an older semester. Existing classes are preserved.
+- On **History**, pick a semester before filtering to a subject. The calendar and attendance records use only that semester. The entered period helps choose the initial month without hiding previously recorded classes.
+- If deploying the optional Vercel frontend separately, bring Render’s Express service up to the same commit. The dated semester form needs the new API.
+
 ## Attendance rules
 
 - No recorded classes: **0%**, labeled *No classes yet*.

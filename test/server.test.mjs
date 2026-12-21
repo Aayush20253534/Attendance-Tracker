@@ -64,6 +64,41 @@ test('attendance is scoped; retrying writes is safe; separate lessons on a singl
   for(let i=0;i<2;i++) assert.equal((await a('/entries/'+first,method('DELETE'))).status,200);
   assert.equal((await a('/data')).body.entries[0].status,'absent');
 });
+test('semester month range is required for new clients, editable in place, and scoped to the account',async t=>{
+  const client=await setup(t), a=client(), b=client();
+  await createUser(a,'semester-a@example.com'); await createUser(b,'semester-b@example.com');
+  const id=randomUUID(),subjectId=randomUUID(),entryId=randomUUID();
+  const name='Spring semester';
+  const url='/semesters/'+id;
+  const valid={name,startMonth:'2027-01',endMonth:'2027-06'};
+  for(const invalid of [
+    {name},
+    {...valid,endMonth:null},
+    {...valid,startMonth:'2027-00'},
+    {...valid,startMonth:'0000-01'},
+    {...valid,endMonth:'2027-13'},
+    {...valid,endMonth:'2027-6'},
+    {...valid,startMonth:'2028-01'},
+  ]) {
+    assert.equal((await a(url,method('PUT',invalid))).status,400);
+  }
+  assert.equal((await a('/semesters',method('POST',{id,name,startMonth:valid.startMonth}))).status,400);
+  assert.equal((await a(url,method('PUT',valid))).status,200);
+  assert.equal((await a('/subjects',method('POST',{id:subjectId,semesterId:id,name:'Math'}))).status,201);
+  assert.equal((await a('/entries/'+entryId,method('PUT',{subjectId,date:'2027-02-01',status:'present'}))).status,200);
+
+  // It is safe if offline clients independently generate the same record ID.
+  const bRange={name:'Other account',startMonth:'2027-07',endMonth:'2027-09'};
+  assert.equal((await b(url,method('PUT',bRange))).status,200);
+  assert.deepEqual((await a('/data')).body.semesters,[{id,...valid}]);
+  const edit={name:'Shortened semester',startMonth:'2027-04',endMonth:'2027-04'};
+  assert.equal((await a(url,method('PUT',edit))).status,200);
+  const updated=(await a('/data')).body;
+  assert.deepEqual(updated.semesters,[{id,...edit}]);
+  assert.deepEqual(updated.entries,[{id:entryId,subjectId,date:'2027-02-01',status:'present'}]);
+  assert.deepEqual((await b('/data')).body.semesters,[{id,...bRange}]);
+});
+
 test('admin can suspend and reactivate members, revokes older sessions, has no user attendance access',async t=>{
   const client=await setup(t), adm=client(), member=client(), second=client();
   const memberId=(await createUser(member,'a@example.com')).body.user.id;
@@ -113,7 +148,14 @@ test('rerunning migrations preserves data and bootstrap never promotes an existi
   await once(server,'listening');
   try {
     await fetch('http://127.0.0.1:'+server.address().port+'/api/signup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'x@example.com',password})}).then(async res=>{assert.equal(res.status,201);await res.text();});
+    const user=(await db.query("SELECT id FROM attendance_private.users WHERE email='x@example.com'")).rows[0];
+    const semesterId=randomUUID();
+    // Simulate a database from before month ranges existed.
+    await db.exec('ALTER TABLE attendance_private.semesters DROP COLUMN start_month, DROP COLUMN end_month');
+    await db.query('INSERT INTO attendance_private.semesters (owner,id,name) VALUES ($1,$2,$3)',[user.id,semesterId,'Legacy semester']);
     await assert.rejects(createApp({db,adminEmail:'x@example.com',adminPassword:password}),/existing non-admin/);
+    assert.deepEqual((await db.query('SELECT name,start_month,end_month FROM attendance_private.semesters WHERE owner=$1 AND id=$2',[user.id,semesterId])).rows,
+      [{name:'Legacy semester',start_month:null,end_month:null}]);
     assert.equal((await db.query("SELECT role FROM attendance_private.users WHERE email='x@example.com'")).rows[0].role,'user');
   } finally { await new Promise(resolve=>server.close(resolve));await app.locals.closeAttendance();await db.close(); }
 });

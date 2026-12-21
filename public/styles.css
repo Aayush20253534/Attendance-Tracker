@@ -239,3 +239,14 @@ dialog .actions .btn{width:100%}
   .history-records .filters>strong{min-width:0;overflow-wrap:anywhere}
   .history-records .filters>select{flex:0 1 65%;min-width:0}
 }
+
+/* Semester periods use the same compact fields on every screen. */
+.semester-dates{display:block;margin-top:.15rem;color:var(--muted);font-size:.79rem;font-weight:560}
+.semester-months{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.64rem}
+.semester-months>.field{min-width:0}
+.semester-months input[type=month]{min-width:0;max-width:100%}
+.history-semester{min-width:0}
+.history-semester select{color:var(--ink);background:var(--surface)}
+@media(max-width:375px){
+  .semester-months{grid-template-columns:1fr;gap:.48rem}
+}
