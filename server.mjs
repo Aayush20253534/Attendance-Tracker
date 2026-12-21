@@ -231,10 +231,10 @@ export async function createApp(options = {}) {
     const [semesters,subjects,entries]=await Promise.all([
       rows(db,'SELECT id,name,start_month AS "startMonth",end_month AS "endMonth",is_active AS "isActive" FROM attendance_private.semesters WHERE owner=$1 ORDER BY created_at DESC,id',user.id),
       rows(db,'SELECT id,semester_id AS "semesterId",name,target FROM attendance_private.subjects WHERE owner=$1 ORDER BY name,id',user.id),
-      rows(db,`SELECT id,subject_id AS "subjectId", to_char(lesson_date,'YYYY-MM-DD') AS date,status
+      rows(db,`SELECT id,subject_id AS "subjectId", to_char(lesson_date,'YYYY-MM-DD') AS date,status,is_extra AS "isExtra"
          FROM attendance_private.entries WHERE owner=$1 ORDER BY lesson_date DESC,created_at DESC,id`,user.id),
     ]);
-    res.json({semesters,subjects,entries,target:user.target,semesterLifecycle:true});
+    res.json({semesters,subjects,entries,target:user.target,semesterLifecycle:true,dailyAttendanceRules:true});
   });
   const adminCheck = user => { if (user.role !== 'admin') throw failure(403,'Admin access required.'); };
   const mutation = (action,{status=200,admin=false,withBody=true}={}) => async (req,res)=>{
@@ -288,22 +288,41 @@ export async function createApp(options = {}) {
     await tx.query(`INSERT INTO attendance_private.subjects (owner,id,semester_id,name,target) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT(owner,id) DO NOTHING`,[user.id,id,semesterId,name,target]);
   },{status:201}));
-  const subjectSemester=(tx,user,subjectId)=>row(tx,`SELECT m.is_active
+  const subjectSemester=(tx,user,subjectId)=>row(tx,`SELECT m.is_active,m.start_month,m.end_month
     FROM attendance_private.subjects s JOIN attendance_private.semesters m ON (m.owner,m.id)=(s.owner,s.semester_id)
     WHERE s.owner=$1 AND s.id=$2`,user.id,subjectId);
-  const entrySemester=(tx,user,entryId)=>row(tx,`SELECT m.is_active
+  const entrySemester=(tx,user,entryId)=>row(tx,`SELECT m.is_active,e.is_extra
     FROM attendance_private.entries e JOIN attendance_private.subjects s ON (s.owner,s.id)=(e.owner,e.subject_id)
     JOIN attendance_private.semesters m ON (m.owner,m.id)=(s.owner,s.semester_id)
     WHERE e.owner=$1 AND e.id=$2`,user.id,entryId);
+  const regularExists=()=>Object.assign(failure(409,'This subject already has a regular class marked for this date. Select Extra class to add another.'),{apiCode:'REGULAR_ATTENDANCE_EXISTS'});
   api.put('/entries/:id',mutation(async (tx,user,b,req)=>{
     const id=validateId(req.params.id),subjectId=validateId(b.subjectId),date=validateDate(b.date),status=b.status;
     if (status!=='present' && status!=='absent') throw failure(400,'Choose Present or Absent.');
+    if (b.isExtra!==undefined && typeof b.isExtra!=='boolean') throw failure(400,'Extra class must be true or false.');
     const destination=await subjectSemester(tx,user,subjectId);
     if (!destination) throw failure(404,'Subject not found.');
     const original=await entrySemester(tx,user,id);
     if (!destination.is_active || original?.is_active===false) throw closedSemester();
-    await tx.query(`INSERT INTO attendance_private.entries (owner,id,subject_id,lesson_date,status) VALUES ($1,$2,$3,$4,$5)
-      ON CONFLICT(owner,id) DO UPDATE SET subject_id=excluded.subject_id,lesson_date=excluded.lesson_date,status=excluded.status`,[user.id,id,subjectId,date,status]);
+    const month=date.slice(0,7);
+    if (destination.start_month && destination.end_month &&
+      (month < destination.start_month || month > destination.end_month)) {
+      throw Object.assign(failure(409,'Choose a class date within this semester’s dates.'),{apiCode:'OUTSIDE_SEMESTER'});
+    }
+    const isExtra=b.isExtra ?? original?.is_extra ?? false;
+    if (!isExtra && await row(tx,`SELECT 1 FROM attendance_private.entries
+      WHERE owner=$1 AND subject_id=$2 AND lesson_date=$3 AND NOT is_extra AND id<>$4`,user.id,subjectId,date,id)) {
+      throw regularExists();
+    }
+    try {
+      await tx.query(`INSERT INTO attendance_private.entries (owner,id,subject_id,lesson_date,status,is_extra)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,id) DO UPDATE SET subject_id=excluded.subject_id,
+        lesson_date=excluded.lesson_date,status=excluded.status,is_extra=excluded.is_extra`,
+        [user.id,id,subjectId,date,status,isExtra]);
+    } catch (error) {
+      if (error.code==='23505' && error.constraint==='attendance_entries_one_regular') throw regularExists();
+      throw error;
+    }
   }));
   api.delete('/entries/:id',mutation(async (tx,user,_b,req)=>{
     const id=validateId(req.params.id);

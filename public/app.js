@@ -142,10 +142,47 @@ function semesterForSubject(id) {
   const subject=data.subjects.find(s=>s.id===id);
   return subject?data.semesters.find(s=>s.id===subject.semesterId):undefined;
 }
-function subjectWritable(id) { return lifecycleReady()&&semesterForSubject(id)?.isActive===true; }
+function dailyRulesReady() { return lifecycleReady()&&data.dailyAttendanceRules===true; }
+function subjectWritable(id) { return dailyRulesReady()&&semesterForSubject(id)?.isActive===true; }
+function semesterDateBounds(sem) {
+  const min=validMonth(sem?.startMonth)?`${sem.startMonth}-01`:'';
+  const today=ymd();
+  if(!validMonth(sem?.endMonth))return {min,max:today};
+  const last=monthDate(sem.endMonth);last.setMonth(last.getMonth()+1,0);
+  return {min,max:ymd(last)<today?ymd(last):today};
+}
+function dateInSemester(id,date) {
+  const sem=semesterForSubject(id), month=String(date||'').slice(0,7);
+  return !!sem&&(!validMonth(sem.startMonth)||month>=sem.startMonth)&&(!validMonth(sem.endMonth)||month<=sem.endMonth);
+}
+function hasRecordableDate(id) {
+  const {min,max}=semesterDateBounds(semesterForSubject(id));
+  return !min||min<=max;
+}
+function regularEntry(subjectId,date,except) {
+  return data.entries.find(e=>e.subjectId===subjectId&&e.date===date&&!e.isExtra&&e.id!==except);
+}
+const dailyConflictReasons={
+  SEMESTER_CLOSED:'Semester closed before this device could sync.',
+  OUTSIDE_SEMESTER:'Class date is outside the current semester dates.',
+  REGULAR_ATTENDANCE_EXISTS:'A regular class has already been recorded for this date.'
+};
+function validateAttendance(id,value) {
+  if(!value)return;
+  const date=value.date, parsed=new Date(`${date}T12:00:00`);
+  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(parsed.getTime())||ymd(parsed)!==date||date>ymd()){
+    throw new Error('Enter a valid class date no later than today.');
+  }
+  if(!dateInSemester(value.subjectId,date))throw new Error('Choose a date within the semester months.');
+  if(!value.isExtra&&regularEntry(value.subjectId,date,id))throw new Error('Regular attendance already exists for this subject and date. Edit the existing entry or explicitly choose Extra class.');
+}
+function dailyUpdateNotice() {
+  return '<div class="notice">Update the backend to use attendance controls. Existing attendance is still available in History.</div>';
+}
 function assertLifecycle() { if(!lifecycleReady())throw new Error('Update the backend and reload before changing semesters or attendance.'); }
 function assertWritable(id) {
   assertLifecycle();
+  if(!dailyRulesReady())throw new Error('Update the backend and reload before changing attendance.');
   if(!subjectWritable(id))throw new Error('This semester is closed. Its attendance is read-only.');
 }
 const isAccountMismatch = e => e.status===409 && (e.code==='ACCOUNT_MISMATCH'||/different account|account changed/i.test(e.message));
@@ -179,15 +216,23 @@ function auth() {
       <p id="auth-error" class="form-error" role="alert">${esc(authError || bootError)}</p>
     </form></div></main>`;
 }
+function quickAttendance(id) {
+  if(!subjectWritable(id))return '';
+  const date=ymd(), recorded=regularEntry(id,date), inRange=dateInSemester(id,date);
+  if(!inRange)return '<div class="notice info daily-outside">Today is outside this semester’s dates.</div>';
+  return `<div class="daily-mark-actions">${recorded?`<div class="daily-recorded row"><span class="pill ${recorded.status==='present'?'present':'absent'}">${recorded.status==='present'?'Present':'Absent'} recorded</span><button type="button" class="btn outline" data-action="edit-entry" data-id="${attr(recorded.id)}">Edit attendance</button></div>`:`<div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(id)}">${icon('cross')} Absent</button></div>`}
+    <button type="button" class="btn outline daily-extra-btn" data-action="extra-class" data-id="${attr(id)}">${icon('plus')} Extra class</button></div>`;
+}
 function today() {
   const sem=currentSemester(), subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
   const ids=new Set(subjects.map(s=>s.id));
   const {p,total,percent}=tally(data.entries.filter(e=>ids.has(e.subjectId)));
   return `<h1>Today</h1>
     ${sem?`<div class="select-row active-semester-summary"><span class="identity">${icon('school')}<span><strong>${esc(sem.name)}</strong><small class="subtle semester-dates">${esc(semesterDates(sem))}</small></span></span>${semesterBadge(sem)}</div>`:!lifecycleReady()?updateNotice():''}
+    ${lifecycleReady()&&!dailyRulesReady()?dailyUpdateNotice():''}
     <div class="hero"><strong>${percent}%</strong><span>${total?`${p} of ${total} ${total===1?"class":"classes"} attended`:'No classes yet'}</span></div>
     <section class="section" aria-labelledby="quick"><div class="section-title"><h2 id="quick">Quick mark</h2><span class="small subtle">${dateText(ymd())}</span></div>
-    ${subjects.length?`<div class="quick-grid">${subjects.map(s=>`<article class="card quick-card">${`<a class="quick-name" href="/subject/${attr(s.id)}">${icon('subject')}<span>${esc(s.name)}</span></a>`}<div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(s.id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(s.id)}">${icon('cross')} Absent</button></div></article>`).join('')}</div>`:empty(sem?'No subjects yet':'No active semester',sem?'Add a subject to start recording classes.':'Your past attendance stays in History.',sem?plainBtn('add-subject','Add subject','primary','plus'):lifecycleReady()?plainBtn('add-semester','Add semester','primary','plus'):'')}</section>`;
+    ${subjects.length?`<div class="quick-grid">${subjects.map(s=>`<article class="card quick-card">${`<a class="quick-name" href="/subject/${attr(s.id)}">${icon('subject')}<span>${esc(s.name)}</span></a>`}${quickAttendance(s.id)}</article>`).join('')}</div>`:empty(sem?'No subjects yet':'No active semester',sem?'Add a subject to start recording classes.':'Your past attendance stays in History.',sem?plainBtn('add-subject','Add subject','primary','plus'):lifecycleReady()?plainBtn('add-semester','Add semester','primary','plus'):'')}</section>`;
 }
 function semesters() {
   const sem=semester(),active=currentSemester(),subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
@@ -210,7 +255,7 @@ function records(rows, showSubject=true) {
     const ordinal=group.length>1?` · Class ${group.length-group.indexOf(e.id)}`:'';
     const name=data.subjects.find(s=>s.id===e.subjectId)?.name || 'Subject';
     const day=`${dateText(e.date)}${ordinal}`;
-    return `<div class="record">${icon('calendar')}<div class="record-label">${showSubject?`<strong>${esc(name)}</strong>`:''}<small>${esc(day)}</small></div><span class="pill ${e.status==='present'?'present':'absent'}">${e.status==='present'?'Present':'Absent'}</span>${subjectWritable(e.subjectId)?`<button class="icon-btn bare" type="button" data-action="edit-entry" data-id="${attr(e.id)}" aria-label="Edit attendance for ${attr(name)}, ${attr(day)}" title="Edit attendance">${icon('pencil')}</button>`:''}</div>`;
+    return `<div class="record">${icon('calendar')}<div class="record-label">${showSubject?`<strong>${esc(name)}</strong>`:''}<small>${esc(day)}</small>${e.isExtra?'<small class="extra-class-badge">Extra class</small>':''}</div><span class="pill ${e.status==='present'?'present':'absent'}">${e.status==='present'?'Present':'Absent'}</span>${subjectWritable(e.subjectId)?`<button class="icon-btn bare" type="button" data-action="edit-entry" data-id="${attr(e.id)}" aria-label="Edit attendance for ${attr(name)}, ${attr(day)}" title="Edit attendance">${icon('pencil')}</button>`:''}</div>`;
   }).join('')}</div>`:empty('No classes recorded','Entries will appear here after you mark attendance.');
 }
 const latest=(a,b)=>b.date.localeCompare(a.date);
@@ -225,8 +270,8 @@ function subject(id) {
     <div class="subject-summary"><div class="stats"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="ring-color"><stop stop-color="#5938f1"/><stop offset="1" stop-color="#4232d1"/></linearGradient></defs><circle cx="60" cy="60" r="52" fill="none" stroke="#e7eaf4" stroke-width="11"/>${n.percent?`<circle cx="60" cy="60" r="52" pathLength="100" fill="none" stroke="url(#ring-color)" stroke-width="11" stroke-linecap="round" stroke-dasharray="${n.percent} 100"/>`:''}</svg><strong>${n.percent}%</strong></div>
     <div class="legend"><span class="identity"><i class="dot"></i> ${n.p} present</span><span class="identity"><i class="dot miss"></i> ${n.a} absent</span><span class="identity">${icon('target')} ${target}% target</span></div></div>
     ${writable?`<div class="notice">${icon('warning')}<span>${warning}</span></div>
-    <div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(id)}">${icon('cross')} Absent</button></div>`:lifecycleReady()?'<div class="notice info">Closed semester · attendance is read-only.</div>':updateNotice()}
-    </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2>${writable?`<button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button>`:''}</div>${records(entries,false)}</section>`;
+    ${quickAttendance(id)}`:dailyRulesReady()?'<div class="notice info">Closed semester · attendance is read-only.</div>':lifecycleReady()?dailyUpdateNotice():updateNotice()}
+    </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2>${writable&&hasRecordableDate(id)?`<button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button>`:''}</div>${records(entries,false)}</section>`;
 }
 function historyPage() {
   const sem=data.semesters.find(s=>s.id===historySemester)||currentSemester()||semester();
@@ -240,14 +285,18 @@ function historyPage() {
   const days=last.getDate(), prefix=ymd(start).slice(0,7);
   const scoped=data.entries.filter(e=>subjectIds.has(e.subjectId)&&e.date.startsWith(prefix)&&(!filterSubject||e.subjectId===filterSubject));
   const rows=scoped.filter(e=>!selectedDay||e.date===selectedDay).sort(latest);
-  return `<h1>History</h1><div class="history-calendar"><div class="history-semester">
+  const monthTally=tally(scoped),visibleTally=tally(rows);
+  return `<h1>History</h1><div class="history-calendar"><div class="history-pickers"><div class="history-semester">
   <label class="field"><span>Semester</span><select id="history-semester" aria-label="History semester" ${sem?'':'disabled'}>${sem?data.semesters.map(s=>`<option value="${attr(s.id)}" ${s.id===sem.id?'selected':''}>${esc(s.name)}</option>`).join(''):'<option>No semesters yet</option>'}</select></label>
-  ${sem?`<small class="subtle semester-dates">${esc(semesterDates(sem))}</small>${semesterBadge(sem)}`:''}</div><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
+  ${sem?`<small class="subtle semester-dates">${esc(semesterDates(sem))}</small>${semesterBadge(sem)}`:''}</div>
+  <label class="field history-subject"><span>Subject</span><select id="history-filter" aria-label="Filter by subject" ${sem?'':'disabled'}><option value="">All subjects</option>${subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label></div><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
   <div class="calendar card" aria-label="Attendance calendar">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>`<span class="weekday">${x}</span>`).join('')}${'<span></span>'.repeat(start.getDay())}${Array.from({length:days},(_,i)=>{
-    const dayDate=new Date(start);dayDate.setDate(i+1);const day=ymd(dayDate);const matches=scoped.filter(e=>e.date===day);
-    return `<button type="button" class="day ${matches.length?'has':''} ${matches.length&&matches.every(e=>e.status==='absent')?'absent-day':''}" data-action="choose-day" data-date="${day}" aria-label="${dateText(day)}, ${matches.length} classes" aria-pressed="${selectedDay===day}">${i+1}</button>`;
-  }).join('')}</div></div>
-  <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject" ${sem?'':'disabled'}><option value="">All subjects</option>${subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
+    const dayDate=new Date(start);dayDate.setDate(i+1);const day=ymd(dayDate);
+    const matches=tally(scoped.filter(e=>e.date===day));
+    return `<button type="button" class="day ${matches.p?'has-present':''} ${matches.a?'has-absent':''}" data-action="choose-day" data-date="${day}" aria-label="${dateText(day)}, ${matches.p} present, ${matches.a} absent" aria-pressed="${selectedDay===day}">${i+1}</button>`;
+  }).join('')}</div>
+  <div class="history-legend" aria-label="Calendar legend and monthly counts"><span class="identity"><i class="dot" aria-hidden="true"></i>Present ${monthTally.p}</span><span class="identity"><i class="dot miss" aria-hidden="true"></i>Absent ${monthTally.a}</span></div></div>
+  <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><small class="subtle">${visibleTally.total} ${visibleTally.total===1?'class':'classes'} recorded</small></div>
   ${sem&&lifecycleReady()&&!sem.isActive?'<div class="notice info">Closed semester · attendance is read-only.</div>':''}${records(rows)}</div>`;
 }
 function setting(action,label,glyph,end='',style='') {
@@ -282,7 +331,7 @@ function render() {
   const blocked=queue.filter(row=>row.blocked).length;
   const n=queue.length-blocked;
   const status=!online?`<div class="notice info" role="status">${icon('wifi')}<span>Offline${n?` · ${n} pending ${n===1?'change':'changes'}`:''}.${trusted?' New class marks sync when you reconnect.':' Enable offline attendance while online to mark without a connection.'}</span></div>`:n?`<div class="notice info" role="status">${icon('wifi')}<span>${n} pending ${n===1?'change':'changes'}.</span>${plainBtn('sync','Sync now','outline')}</div>`:'';
-  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page page--${route.name}">${status}${blocked?`<div class="notice" role="status"><span>${blocked} unsynced ${blocked===1?'change belongs':'changes belong'} to a closed semester. ${blocked===1?'It is':'They are'} not included in attendance.</span>${plainBtn('review-conflicts','Review pending changes','outline')}</div>`:''}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
+  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page page--${route.name}">${status}${blocked?`<div class="notice" role="status"><span>${blocked} unsynced ${blocked===1?'change needs':'changes need'} review. ${blocked===1?'It is':'They are'} not included in attendance.</span>${plainBtn('review-conflicts','Review pending changes','outline')}</div>`:''}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
   if (route.name==='admin'&&user.role==='admin'&&online&&adminUsers===null&&!adminError) loadAdmin();
 }
 function resetSession(message='') {
@@ -312,7 +361,7 @@ function takeCached(cached) {
   user=cached.user; data=cached.data; queue=cached.queue; activeSemester=cached.activeSemester||''; verifiedAt=cached.verifiedAt||0; trusted=true;
   // A cache from before lifecycle support may contain optimistic changes.
   // Keep the queue but show only the last known saved state until reconnected.
-  if(!lifecycleReady()){
+  if(!dailyRulesReady()){
     for(const row of [...queue].reverse())if(!row.blocked)patchEntries({id:row.id,value:row.previous||null});
   }
   return true;
@@ -376,35 +425,56 @@ function applyLocal(operation) {
 }
 function adoptFresh(fresh) {
   data=fresh;
-  if(lifecycleReady()){
-    for(const operation of queue) {
-      const sem=semesterForSubject(operationSubject(operation));
-      if(sem?.isActive===false) operation.blocked=true;
+  if(!dailyRulesReady())return;
+  const rejected=new Map(),seen=new Set(),acknowledged=new Set();
+  const saved=new Map(fresh.entries.map(entry=>[entry.id,entry]));
+  for(const operation of queue){
+    const sem=semesterForSubject(operationSubject(operation)),value=operation.value;
+    const entry=saved.get(operation.id);
+    // Old clients queued edits without a class type. Carry over the
+    // migrated type only when this UUID is already stored by the server.
+    if(entry&&value&&typeof value.isExtra!=='boolean')value.isExtra=entry.isExtra===true;
+    if(entry&&operation.previous&&typeof operation.previous.isExtra!=='boolean')operation.previous.isExtra=entry.isExtra===true;
+    if(!operation.blocked&&!seen.has(operation.id)&&(
+      value===null?!entry:entry&&entry.subjectId===value.subjectId&&entry.date===value.date&&
+        entry.status===value.status&&(entry.isExtra===true)===(value.isExtra===true)
+    )){
+      acknowledged.add(operation);
+      continue;
     }
+    seen.add(operation.id);
+    if(!operation.blocked) {
+      if(sem?.isActive===false)operation.blocked='SEMESTER_CLOSED';
+      else if(rejected.has(operation.id))operation.blocked=rejected.get(operation.id);
+      else if(value&&!dateInSemester(value.subjectId,value.date))operation.blocked='OUTSIDE_SEMESTER';
+      else if(value&&!value.isExtra&&regularEntry(value.subjectId,value.date,operation.id))operation.blocked='REGULAR_ATTENDANCE_EXISTS';
+    }
+    if(operation.blocked)rejected.set(operation.id,operation.blocked);
+    else applyLocal(operation);
   }
-  for(const operation of queue)applyLocal(operation);
+  if(acknowledged.size)queue=queue.filter(row=>!acknowledged.has(row));
 }
-function rejectClosed(operation) {
-  const subjectId=operationSubject(operation);
-  const sem=semesterForSubject(subjectId);
-  if(sem)sem.isActive=false;
+function rejectPending(operation,code) {
+  const sem=semesterForSubject(operationSubject(operation));
+  if(sem&&code==='SEMESTER_CLOSED')sem.isActive=false;
   // Restore the last known server state, earliest pending change last.
-  const related=queue.filter(row=>row===operation||(sem&&semesterForSubject(operationSubject(row))?.id===sem.id));
+  const related=queue.filter(row=>row.id===operation.id||
+    (code==='SEMESTER_CLOSED'&&sem&&semesterForSubject(operationSubject(row))?.id===sem.id));
   for(const row of related.filter(row=>!row.blocked).reverse()) {
     patchEntries({id:row.id,value:row.previous||null});
-    row.blocked=true;
+    row.blocked=code;
   }
 }
 async function deliver(operation, owner) {
   const path=`/api/entries/${encodeURIComponent(operation.id)}`;
   if (operation.value===null) await api(path,'DELETE',undefined,owner);
-  else await api(path,'PUT',operation.value,owner);
+  else await api(path,'PUT',{...operation.value,isExtra:operation.value.isExtra===true},owner);
 }
 async function processQueue() {
-  if (processing || !online || !user || !lifecycleReady() || !queue.some(row=>!row.blocked)) return processing;
+  if (processing || !online || !user || !dailyRulesReady() || !queue.some(row=>!row.blocked)) return processing;
   const owner=user.id, epoch=requestEpoch;
   const task=(async()=>{
-    while(online && epoch===requestEpoch && user?.id===owner && lifecycleReady()) {
+    while(online && epoch===requestEpoch && user?.id===owner && dailyRulesReady()) {
       const operation=queue.find(row=>!row.blocked);
       if(!operation)break;
       try {
@@ -417,7 +487,7 @@ async function processQueue() {
         if(e.status===401 || e.status===403 || isAccountMismatch(e)) { resetSession('Your account session changed. Log in again to continue.'); return; }
         if(isNetwork(e)) {online=false;render();return;}
         if(e.status>=500 || e.status===429) {render();alertToast('Couldn’t sync yet. Your changes are still saved on this device.');return;}
-        if(isClosedSemester(e))rejectClosed(operation);
+        if(Object.hasOwn(dailyConflictReasons,e.code))rejectPending(operation,e.code);
         else queue=queue.filter(row=>row!==operation);
         try {
           const fresh=await api('/api/data');
@@ -443,12 +513,13 @@ function onlineOnly() {
 }
 async function changeEntry(id,value,{message='',undo=false}={}) {
   if (!user) return;
+  validateAttendance(id,value);
   assertWritable(value?.subjectId||data.entries.find(e=>e.id===id)?.subjectId);
   if(!online&&!trusted) throw new Error('You’re offline. Enable offline attendance in Settings while connected.');
   if(!online&&Date.now()-verifiedAt>86400000) throw new Error('Reconnect to verify this session before recording more classes.');
   const owner=user.id, epoch=requestEpoch;
   const previous=data.entries.find(e=>e.id===id);
-  const operation={id,value,owner,previous:previous?{subjectId:previous.subjectId,date:previous.date,status:previous.status}:null};
+  const operation={id,value,owner,previous:previous?{subjectId:previous.subjectId,date:previous.date,status:previous.status,isExtra:previous.isExtra===true}:null};
   if (trusted) {
     queue.push(operation);
     applyLocal(operation);
@@ -457,7 +528,7 @@ async function changeEntry(id,value,{message='',undo=false}={}) {
       patchEntries({id,value:operation.previous});
       if(!online) throw new Error('Device storage is full or unavailable. Nothing was saved.');
       try{await deliver(operation,owner);}
-      catch(e){if(isClosedSemester(e))await refreshData();throw e;}
+      catch(e){if(Object.hasOwn(dailyConflictReasons,e.code))await refreshData();throw e;}
       if(epoch!==requestEpoch) return;
       applyLocal(operation);
     }
@@ -471,8 +542,8 @@ async function changeEntry(id,value,{message='',undo=false}={}) {
         const sem=semesterForSubject(operationSubject(operation));
         if(sem)sem.isActive=false;
         save();render();
-        await refreshData();
       }
+      if(Object.hasOwn(dailyConflictReasons,e.code))await refreshData();
       throw e;
     }
     if(epoch!==requestEpoch) return;
@@ -511,14 +582,19 @@ async function refreshData() {
 }
 async function mark(id,status) {
   assertWritable(id);
-  await changeEntry(crypto.randomUUID(),{subjectId:id,date:ymd(),status},{message:`Marked ${status}.`,undo:true});
+  const date=ymd();
+  if(regularEntry(id,date)){render();throw new Error('Regular attendance is already recorded for today. Edit attendance or choose Extra class.');}
+  await changeEntry(crypto.randomUUID(),{subjectId:id,date,status,isExtra:false},{message:`Marked ${status}.`,undo:true});
 }
-function entryEditor(subjectId, entry=null) {
+function entryEditor(subjectId, entry=null, extra=false) {
   assertWritable(subjectId);
-  openModal(entry?'Edit attendance':'Add a class',`<label class="field">Class date<input type="date" name="date" required max="${ymd()}" value="${attr(entry?.date||ymd())}"></label>
+  const {min,max}=semesterDateBounds(semesterForSubject(subjectId));
+  if(!entry&&!hasRecordableDate(subjectId))throw new Error('There are no recordable dates in this semester yet.');
+  openModal(entry?'Edit attendance':extra?'Extra class':'Add a class',`<label class="field">Class date<input type="date" name="date" aria-label="Class date" required ${min?`min="${attr(min)}"`:''} max="${attr(max)}" value="${attr(entry?.date||max)}"></label>
     <label class="field">Attendance<select name="status" aria-label="Attendance"><option value="present">Present</option><option value="absent" ${entry?.status==='absent'?'selected':''}>Absent</option></select></label>
+    <label class="extra-class-option"><input type="checkbox" name="isExtra" ${(entry?.isExtra||extra)?'checked':''}> <span>Extra class</span></label>
     ${submit('Save attendance')}${entry?plainBtn('delete-entry','Remove entry','outline danger'):''}`, async fields=>{
-      await changeEntry(entry?.id||crypto.randomUUID(),{subjectId,date:fields.get('date'),status:fields.get('status')},{message:'Attendance saved.',undo:true});
+      await changeEntry(entry?.id||crypto.randomUUID(),{subjectId,date:fields.get('date'),status:fields.get('status'),isExtra:fields.has('isExtra')},{message:'Attendance saved.',undo:true});
   });
   if(entry)dialog.querySelector('[data-action="delete-entry"]').addEventListener('click',()=>openModal('Remove class?',`<p>This class will no longer count toward your attendance.</p>${submit('Remove class')}`,async()=>{
     await changeEntry(entry.id,null,{message:'Class removed.',undo:true});
@@ -612,9 +688,9 @@ async function act(action,button) {
       const details=conflicts.map(row=>{
         const value=row.value||row.previous;
         const subject=data.subjects.find(s=>s.id===value?.subjectId);
-        return `<li>${esc(subject?.name||'Class')} · ${esc(value?.date||'Date unavailable')} · ${esc(row.value?.status||'Removal')}</li>`;
+        return `<li>${esc(subject?.name||'Class')} · ${esc(value?.date||'Date unavailable')} · ${esc(row.value?.status||'Removal')}. ${esc(dailyConflictReasons[row.blocked]||dailyConflictReasons.SEMESTER_CLOSED)}</li>`;
       }).join('');
-      openModal('Review pending changes',`<p>Their semester was closed before this device could sync. These changes were not included in attendance.</p><ul>${details}</ul><p>Discard only these unsynced changes? Saved attendance will not be changed.</p>${submit('Discard rejected changes')}`,async()=>{
+      openModal('Review pending changes',`<p>These changes couldn’t sync and were not included in attendance.</p><ul>${details}</ul><p>Discard only these unsynced changes? Saved attendance will not be changed.</p>${submit('Discard rejected changes')}`,async()=>{
         const previousQueue=queue;
         queue=queue.filter(row=>!conflicts.includes(row));
         if(!save()){queue=previousQueue;throw new Error('Couldn’t update this device’s saved changes.');}
@@ -642,6 +718,7 @@ async function act(action,button) {
     case 'previous-month': case 'next-month':
       {const next=new Date(month);next.setMonth(next.getMonth()+(action==='previous-month'?-1:1),1);if(next.getFullYear()<1||next.getFullYear()>9999)break;month=next;selectedDay='';render();break;}
     case 'new-entry': entryEditor(button.dataset.id);break;
+    case 'extra-class': entryEditor(button.dataset.id,null,true);break;
     case 'edit-entry': {const e=data.entries.find(e=>e.id===button.dataset.id);if(e)entryEditor(e.subjectId,e);break;}
     case 'change-target':
       onlineOnly();
@@ -710,7 +787,7 @@ app.addEventListener('submit',async event=>{
 });
 app.addEventListener('change',event=>{
   if(event.target.id==='history-semester'){setHistorySemester(data.semesters.find(s=>s.id===event.target.value));render();app.querySelector('#history-semester')?.focus();}
-  if(event.target.id==='history-filter'){filterSubject=event.target.value;render();}
+  if(event.target.id==='history-filter'){filterSubject=event.target.value;render();app.querySelector('#history-filter')?.focus();}
 });
 app.addEventListener('input',event=>{
   if(event.target.id==='member-search'){adminSearch=event.target.value;app.querySelector('#member-list').innerHTML=adminCards();}

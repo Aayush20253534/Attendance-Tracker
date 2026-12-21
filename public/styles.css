@@ -260,3 +260,31 @@ dialog .actions .btn{width:100%}
 .semester-actions .btn{flex:0 0 auto}
 
 .page > .notice[role=status]{grid-column:1/-1;flex-wrap:wrap}
+
+/* Extra lessons stay visible without enlarging the phone dashboard. */
+.daily-mark-actions,.daily-recorded{min-width:0}
+.daily-recorded{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
+.daily-extra-btn{align-self:start;justify-self:start;min-height:44px;font-size:.83rem}
+.daily-outside{font-size:.88rem}
+.extra-class-badge{display:inline-flex;align-items:center;white-space:nowrap;color:#483288;background:var(--tint);border-radius:999px;padding:.14rem .4rem;font-size:.68rem;font-weight:750}
+.extra-class-option{display:flex;gap:.55rem;align-items:center;min-height:44px}
+.extra-class-option input[type=checkbox]{width:1.05rem;min-width:1.05rem;height:1.05rem;min-height:1.05rem;accent-color:var(--purple)}
+
+.daily-mark-actions{display:grid;gap:.4rem}
+
+/* Subject and semester filters belong above the calendar, side by side. */
+.history-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;min-width:0}
+.history-pickers>.field{min-width:0}
+.history-pickers select{min-width:0;text-overflow:ellipsis}
+.history-legend{display:flex;gap:.85rem;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.8rem}
+.history-legend .identity{gap:.35rem}
+.calendar .day::before,.calendar .day::after{content:none}
+.calendar .day.has-present::before,.calendar .day.has-absent::after{content:"";position:absolute;bottom:4px;left:calc(50% - 2.5px);width:5px;height:5px;border-radius:50%}
+.calendar .day.has-present::before{background:#24864c}
+.calendar .day.has-absent::after{background:#c63d5e}
+.calendar .day.has-present.has-absent::before{left:calc(50% - 6px)}
+.calendar .day.has-present.has-absent::after{left:calc(50% + 1px)}
+.calendar .day[aria-pressed=true].has-present::before{background:#adf3c4}
+.calendar .day[aria-pressed=true].has-absent::after{background:#ffc0d0}
+
+.record .extra-class-badge{display:inline-flex}

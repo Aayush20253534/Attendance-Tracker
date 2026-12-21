@@ -66,6 +66,29 @@ CREATE TABLE IF NOT EXISTS attendance_private.entries (
   status text NOT NULL CHECK(status IN ('present','absent')), created_at timestamptz NOT NULL DEFAULT current_timestamp,
   PRIMARY KEY(owner,id), FOREIGN KEY(owner,subject_id) REFERENCES attendance_private.subjects(owner,id) ON DELETE CASCADE
 );
+-- Keep all historically stored lessons. On first install, the oldest lesson
+-- per subject/date remains regular, and records formerly counted twice become extras.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'attendance_private.entries'::regclass AND attname = 'is_extra'
+      AND NOT attisdropped
+  ) THEN
+    ALTER TABLE attendance_private.entries ADD COLUMN is_extra boolean NOT NULL DEFAULT false;
+    WITH ranked AS (
+      SELECT owner,id,row_number() OVER (
+        PARTITION BY owner,subject_id,lesson_date ORDER BY created_at,id
+      ) AS lesson_number
+      FROM attendance_private.entries
+    )
+    UPDATE attendance_private.entries e SET is_extra = true
+    FROM ranked WHERE (e.owner,e.id)=(ranked.owner,ranked.id) AND ranked.lesson_number > 1;
+  END IF;
+END
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_entries_one_regular
+  ON attendance_private.entries (owner,subject_id,lesson_date) WHERE NOT is_extra;
 CREATE INDEX IF NOT EXISTS attendance_entries_owner_date ON attendance_private.entries(owner,lesson_date DESC);
 CREATE INDEX IF NOT EXISTS attendance_subjects_semester ON attendance_private.subjects(owner,semester_id);
 CREATE INDEX IF NOT EXISTS attendance_entries_subject ON attendance_private.entries(owner,subject_id);

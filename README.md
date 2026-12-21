@@ -44,15 +44,16 @@ Sign in normally, then open **Settings → Admin**. The console lists registered
 - Only one semester can be active per account. New subjects and attendance belong only to that semester. Select **Close semester** on the Semesters page before creating the next one. Closing is manual, not triggered by the end month.
 - Choose a start and end month when creating a semester. A one-month semester is allowed. Edit semester details to correct an older semester's dates without reopening it. Closed semesters and their existing attendance remain available to view, but attendance can no longer be changed.
 - For existing accounts with multiple semesters, the most recently created semester becomes active the first time this update runs. The others stay in History; no data is removed. Sync pending offline attendance before closing a semester.
-- On **History**, pick a semester before filtering to a subject. The calendar and attendance records use only that semester. The entered period helps choose the initial month without hiding previously recorded classes.
+- On **History**, choose a semester and subject above the calendar. The calendar and attendance records use those filters, and mixed days show both Present and Absent indicators. The entered period helps choose the initial month without hiding previously recorded classes.
 - If deploying the optional Vercel frontend separately, bring Render’s Express service up to the same commit. The dated semester form and the active-semester controls need the new API.
 
 ## Attendance rules
 
 - No recorded classes: **0%**, labeled *No classes yet*.
 - One Present: **100%**. One Absent: **0%**. One of each: **50%**.
-- Only recorded Present and Absent sessions count. Missing/cancelled classes are not automatically marked absent. Multiple classes on the same date are independent. A semester snapshot uses total attended divided by total recorded, not an average of subject percentages.
-- Default target: **75%**. Target advice uses the underlying counts, not the rounded percentage. For example, 8 of 10 is 80%, but another absence would yield 8 of 11 (about 72.73%), so there is no class to spare.
+- Only recorded Present and Absent sessions count. Missing or cancelled classes are not automatically marked absent. Each subject gets one regular attendance entry per calendar day. Select **Extra class** to record another class on the same date. Other subjects can still be marked separately that day.
+- Attendance can be recorded only within the semester’s configured start and end months, inclusive. Previously saved attendance remains visible even if it falls outside the new period. The upgrade keeps the oldest existing record per subject and date as regular and labels other existing records as extra; it does not delete data.
+- A semester snapshot uses total attended divided by total recorded, not an average of subject percentages. Default target: **75%**. Target advice uses the underlying counts, not the rounded percentage. For example, 8 of 10 is 80%, but another absence would yield 8 of 11 (about 72.73%), so there is no class to spare.
 
 ## Install and sync
 

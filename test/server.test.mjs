@@ -46,14 +46,15 @@ test('attendance is scoped; retrying writes is safe; separate lessons on a singl
   const client=await setup(t), a=client(),b=client();
   await createUser(a,'a@example.com');await createUser(b,'b@example.com');
   const semesterId=randomUUID(),subjectId=randomUUID(),first=randomUUID(),second=randomUUID();
-  assert.deepEqual((await a('/data')).body,{semesters:[],subjects:[],entries:[],target:75,semesterLifecycle:true});
+  assert.deepEqual((await a('/data')).body,{semesters:[],subjects:[],entries:[],target:75,semesterLifecycle:true,dailyAttendanceRules:true});
   assert.equal((await a('/semesters',method('POST',{id:semesterId,name:'Semester 3'}))).status,201);
   assert.equal((await b('/subjects',method('POST',{id:subjectId,semesterId,name:'Math'}))).status,404);
   assert.equal((await a('/subjects',method('POST',{id:subjectId,semesterId,name:'Math',target:80}))).status,201);
   assert.equal((await a('/data')).body.subjects[0].target,80);
   const row={subjectId,date:'2026-12-21',status:'present'};
   assert.equal((await a('/entries/'+first,method('PUT',{...row,date:'2026-02-31'}))).status,400);
-  for(const id of [first,first,second]) assert.equal((await a('/entries/'+id,method('PUT',row))).status,200);
+  for(const id of [first,first]) assert.equal((await a('/entries/'+id,method('PUT',row))).status,200);
+  assert.equal((await a('/entries/'+second,method('PUT',{...row,isExtra:true}))).status,200);
   assert.equal((await a('/entries/'+second,method('PUT',{...row,status:'absent'}))).status,200);
   assert.equal((await b('/entries/'+first,method('PUT',row))).status,404);
   assert.equal((await b('/entries/'+first,method('DELETE'))).status,200);
@@ -95,7 +96,7 @@ test('semester month range is required for new clients, editable in place, and s
   assert.equal((await a(url,method('PUT',edit))).status,200);
   const updated=(await a('/data')).body;
   assert.deepEqual(updated.semesters,[{id,...edit,isActive:true}]);
-  assert.deepEqual(updated.entries,[{id:entryId,subjectId,date:'2027-02-01',status:'present'}]);
+  assert.deepEqual(updated.entries,[{id:entryId,subjectId,date:'2027-02-01',status:'present',isExtra:false}]);
   assert.deepEqual((await b('/data')).body.semesters,[{id,...bRange,isActive:true}]);
 });
 
@@ -136,10 +137,42 @@ test('one active semester per account under concurrent submits; closed semesters
     assert.equal(rejected.body.code,'SEMESTER_CLOSED');
   }
   const data=(await a('/data')).body;
-  assert.deepEqual(data.entries,[{id:oldEntry,...oldLesson}]);
+  assert.deepEqual(data.entries,[{id:oldEntry,...oldLesson,isExtra:false}]);
   assert.equal(data.semesters.find(s=>s.id===nextId).isActive,true);
   assert.equal((await b('/semesters',method('POST',{id:nextId,name:'Other account'}))).status,201);
   assert.deepEqual((await b('/data')).body.semesters,[{id:nextId,name:'Other account',startMonth:null,endMonth:null,isActive:true}]);
+});
+
+test('daily attendance allows one regular class, explicit extras, and inclusive semester dates',async t=>{
+  const a=(await setup(t))();
+  assert.equal((await createUser(a,'daily@example.com')).status,201);
+  const semesterId=randomUUID(),subjectId=randomUUID();
+  assert.equal((await a('/semesters/'+semesterId,method('PUT',{name:'Spring',startMonth:'2027-01',endMonth:'2027-03'}))).status,200);
+  assert.equal((await a('/subjects',method('POST',{id:subjectId,semesterId,name:'Math'}))).status,201);
+  const one=randomUUID(),two=randomUUID(),extra=randomUUID();
+  const lesson={subjectId,date:'2027-01-01',status:'present'};
+  const put=(id,payload=lesson)=>a('/entries/'+id,method('PUT',payload));
+  const attempts=await Promise.all([put(one),put(two)]);
+  assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+  assert.equal(attempts.find(r=>r.status===409).body.code,'REGULAR_ATTENDANCE_EXISTS');
+  const regularId=attempts[0].status===200?one:two;
+  assert.equal((await put(regularId)).status,200);
+  assert.equal((await put(extra,{...lesson,isExtra:'yes'})).status,400);
+  assert.equal((await put(extra,{...lesson,status:'absent',isExtra:true})).status,200);
+  assert.equal((await put(extra)).status,200); // Omission preserves Extra on editing.
+  assert.equal((await put(extra,{...lesson,isExtra:false})).body.code,'REGULAR_ATTENDANCE_EXISTS');
+  for (const date of ['2026-12-31','2027-04-01']) {
+    for (const isExtra of [false,true]) assert.equal((await put(randomUUID(),{...lesson,date,isExtra})).body.code,'OUTSIDE_SEMESTER');
+  }
+  assert.equal((await put(regularId,{...lesson,date:'2026-12-31'})).body.code,'OUTSIDE_SEMESTER');
+  assert.equal((await put(randomUUID(),{...lesson,date:'2027-03-31'})).status,200);
+  const data=(await a('/data')).body;
+  assert.equal(data.dailyAttendanceRules,true);
+  assert.equal(data.entries.length,3);
+  assert.equal(data.entries.find(e=>e.id===extra).isExtra,true);
+  assert.equal(data.entries.find(e=>e.id===regularId).isExtra,false);
+  assert.equal((await a('/semesters/'+semesterId+'/close',method('POST',{}))).status,200);
+  assert.equal((await put(randomUUID(),{...lesson,isExtra:true})).body.code,'SEMESTER_CLOSED');
 });
 
 test('admin can suspend and reactivate members, revokes older sessions, has no user attendance access',async t=>{
@@ -227,6 +260,34 @@ test('migration activates only the newest legacy semester once and preserves ful
     app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
     assert.deepEqual((await db.query('SELECT id FROM attendance_private.semesters WHERE is_active')).rows,[{id:other}]);
     assert.equal((await db.query('SELECT id FROM attendance_private.semesters')).rows.length,3);
+  } finally { if(app)await app.locals.closeAttendance();await db.close(); }
+});
+
+test('daily-rule migration preserves old out-of-window rows, classifies historical duplicates once, and adds a unique index',async ()=>{
+  const db=new PGlite();
+  let app;
+  try {
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    await db.exec('ALTER TABLE attendance_private.entries DROP COLUMN is_extra');
+    const owner=randomUUID(),semesterId=randomUUID(),subjectId=randomUUID(),older=randomUUID(),newer=randomUUID();
+    await db.query("INSERT INTO attendance_private.users(id,email,password) VALUES ($1,'duplicates@example.com','legacy-test-only')",[owner]);
+    await db.query("INSERT INTO attendance_private.semesters(owner,id,name,start_month,end_month,is_active) VALUES ($1,$2,'Spring','2027-01','2027-03',true)",[owner,semesterId]);
+    await db.query("INSERT INTO attendance_private.subjects(owner,id,semester_id,name) VALUES ($1,$2,$3,'Math')",[owner,subjectId,semesterId]);
+    for (const [id,time] of [[newer,'2026-12-21T06:00:00Z'],[older,'2026-12-21T05:00:00Z']]) {
+      await db.query(`INSERT INTO attendance_private.entries(owner,id,subject_id,lesson_date,status,created_at)
+         VALUES ($1,$2,$3,'2026-12-21','present',$4)`,[owner,id,subjectId,time]);
+    }
+    await app.locals.closeAttendance();
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    const classified=(await db.query('SELECT id,is_extra FROM attendance_private.entries ORDER BY created_at')).rows;
+    assert.deepEqual(classified,[{id:older,is_extra:false},{id:newer,is_extra:true}]);
+    await assert.rejects(db.query('UPDATE attendance_private.entries SET is_extra=false WHERE id=$1',[newer]),{code:'23505'});
+    await db.query('UPDATE attendance_private.entries SET is_extra=true WHERE id=$1',[older]);
+    await db.query('UPDATE attendance_private.entries SET is_extra=false WHERE id=$1',[newer]);
+    await app.locals.closeAttendance();
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    assert.deepEqual((await db.query('SELECT id,is_extra FROM attendance_private.entries ORDER BY created_at')).rows,
+      [{id:older,is_extra:true},{id:newer,is_extra:false}]);
   } finally { if(app)await app.locals.closeAttendance();await db.close(); }
 });
 
