@@ -32,6 +32,13 @@ Sign in normally, then open **Settings → Admin**. The console lists registered
 - On startup Express runs the checked-in idempotent SQL setup for the private `attendance_private` schema. Use a connection with permission to create and own that schema. Do not expose the schema to Supabase's Data API. Backups are managed at the database level.
 - HTTPS is required for the installed PWA outside localhost. Bump the service-worker cache version when shipping incompatible shell changes. Tests use an isolated local PostgreSQL engine (PGlite), not a live Supabase project.
 
+### Optional: Vercel frontend with Render API
+
+1. Keep the Render service running with Supabase and verify its `/api/health` endpoint first.
+2. Import the repository in Vercel as Next.js with Node 24. In Production, add `ATTENDANCE_API_ORIGIN` with the Render HTTPS origin (no path) and redeploy. The checked-in Next.js rewrite forwards `/api/*` to Express without changing the browser URL.
+3. Set Render’s `APP_ORIGIN` to the exact public Vercel production origin and redeploy Render. Use that Vercel origin for sign-in; the backend permits a single sign-in origin. Leave database and admin secrets on Render only.
+4. Verify `/api/health` through Vercel, then sign in, refresh, and check that the session remains active. Do not add this proxy variable to Render for an all-in-one deployment.
+
 ## Attendance rules
 
 - No recorded classes: **0%**, labeled *No classes yet*.

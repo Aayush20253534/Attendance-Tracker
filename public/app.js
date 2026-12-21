@@ -125,7 +125,7 @@ function iconBtn(action,label,glyph,more='') {
 function empty(label, detail, button='') { return `<div class="empty">${icon('calendar')}<strong>${esc(label)}</strong><p>${esc(detail)}</p>${button}</div>`; }
 function auth() {
   const signup=mode==='signup';
-  return `<main class="auth">${brand}${authArt}<h1>Know where you stand.</h1><p class="lede">A clearer view of every class.</p>
+  return `<main class="auth"><div class="auth-visual">${brand}${authArt}<h1>Know where you stand.</h1><p class="lede">A clearer view of every class.</p></div><div class="auth-controls">
     <div class="mode" aria-label="Account options"><button class="tab" type="button" data-action="login-mode" aria-pressed="${!signup}">Log in</button><button class="tab" type="button" data-action="signup-mode" aria-pressed="${signup}">Sign up</button></div>
     <form id="auth-form" class="auth-form">
       <label class="field"><span>${icon('mail')} Email</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
@@ -134,7 +134,7 @@ function auth() {
       ${signup?'<p class="small">Use at least 10 characters. You’ll be signed in right away.</p>':''}
       <button type="submit" class="btn primary wide" ${busy?'disabled':''}>${signup?'Create account':'Log in'}</button>
       <p id="auth-error" class="form-error" role="alert">${esc(authError || bootError)}</p>
-    </form></main>`;
+    </form></div></main>`;
 }
 function today() {
   const sem=semester(), subjects=visibleSubjects();
@@ -178,23 +178,23 @@ function subject(id) {
   const n=tally(entries), target=s.target??data.target, threshold=target*n.total, excess=100*n.p-threshold;
   const warning=!n.total?'No classes yet. Mark one to start tracking.':excess>=0?`Classes you can miss: ${Math.floor(excess/target)}`:target===100?'A 100% target is no longer reachable after an absence.':`Classes to attend to reach target: ${Math.ceil((-excess)/(100-target))}`;
   return `<a class="identity" href="/semesters">${icon('arrow')} <span>Semesters</span></a><h1>${esc(s.name)}</h1>
-    <div class="stats"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="ring-color"><stop stop-color="#5938f1"/><stop offset="1" stop-color="#4232d1"/></linearGradient></defs><circle cx="60" cy="60" r="52" fill="none" stroke="#e7eaf4" stroke-width="11"/>${n.percent?`<circle cx="60" cy="60" r="52" pathLength="100" fill="none" stroke="url(#ring-color)" stroke-width="11" stroke-linecap="round" stroke-dasharray="${n.percent} 100"/>`:''}</svg><strong>${n.percent}%</strong></div>
+    <div class="subject-summary"><div class="stats"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="ring-color"><stop stop-color="#5938f1"/><stop offset="1" stop-color="#4232d1"/></linearGradient></defs><circle cx="60" cy="60" r="52" fill="none" stroke="#e7eaf4" stroke-width="11"/>${n.percent?`<circle cx="60" cy="60" r="52" pathLength="100" fill="none" stroke="url(#ring-color)" stroke-width="11" stroke-linecap="round" stroke-dasharray="${n.percent} 100"/>`:''}</svg><strong>${n.percent}%</strong></div>
     <div class="legend"><span class="identity"><i class="dot"></i> ${n.p} present</span><span class="identity"><i class="dot miss"></i> ${n.a} absent</span><span class="identity">${icon('target')} ${target}% target</span></div></div>
     <div class="notice">${icon('warning')}<span>${warning}</span></div>
     <div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(id)}">${icon('cross')} Absent</button></div>
-    <section class="section"><div class="section-title"><h2>Class history</h2><button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button></div>${records(entries,false)}</section>`;
+    </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2><button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button></div>${records(entries,false)}</section>`;
 }
 function historyPage() {
   const yr=month.getFullYear(), mo=month.getMonth(), start=new Date(yr,mo,1), days=new Date(yr,mo+1,0).getDate(), prefix=ymd(start).slice(0,7);
   const scoped=data.entries.filter(e=>e.date.startsWith(prefix)&&(!filterSubject||e.subjectId===filterSubject));
   const rows=scoped.filter(e=>!selectedDay||e.date===selectedDay).sort(latest);
-  return `<h1>History</h1><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
+  return `<h1>History</h1><div class="history-calendar"><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
   <div class="calendar card" aria-label="Attendance calendar">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>`<span class="weekday">${x}</span>`).join('')}${'<span></span>'.repeat(start.getDay())}${Array.from({length:days},(_,i)=>{
     const day=ymd(new Date(yr,mo,i+1));const matches=scoped.filter(e=>e.date===day);
     return `<button type="button" class="day ${matches.length?'has':''} ${matches.length&&matches.every(e=>e.status==='absent')?'absent-day':''}" data-action="choose-day" data-date="${day}" aria-label="${dateText(day)}, ${matches.length} classes" aria-pressed="${selectedDay===day}">${i+1}</button>`;
-  }).join('')}</div>
-  <div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject"><option value="">All subjects</option>${data.subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)} · ${esc(data.semesters.find(x=>x.id===s.semesterId)?.name||'')}</option>`).join('')}</select></div>
-  ${records(rows)}`;
+  }).join('')}</div></div>
+  <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject"><option value="">All subjects</option>${data.subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)} · ${esc(data.semesters.find(x=>x.id===s.semesterId)?.name||'')}</option>`).join('')}</select></div>
+  ${records(rows)}</div>`;
 }
 function setting(action,label,glyph,end='',style='') {
   return `<button type="button" data-action="${action}" class="linkrow ${style}"><span class="identity">${icon(glyph)}<strong>${esc(label)}</strong></span>${end || icon('right')}</button>`;
@@ -227,7 +227,7 @@ function render() {
   const nav=allowedTabs.map((tab,i)=>`<a href="/${tab}" ${tab===route.name||(tab==='semesters'&&route.name==='subject')||(tab==='settings'&&route.name==='admin')?'aria-current="page"':''}>${icon(navIcons[i])}<span>${navLabels[i]}</span></a>`).join('');
   const n=queue.length;
   const status=!online?`<div class="notice info" role="status">${icon('wifi')}<span>Offline${n?` · ${n} pending ${n===1?'change':'changes'}`:''}.${trusted?' New class marks sync when you reconnect.':' Enable offline attendance while online to mark without a connection.'}</span></div>`:n?`<div class="notice info" role="status">${icon('wifi')}<span>${n} pending ${n===1?'change':'changes'}.</span>${plainBtn('sync','Sync now','outline')}</div>`:'';
-  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page">${status}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
+  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page page--${route.name}">${status}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
   if (route.name==='admin'&&user.role==='admin'&&online&&adminUsers===null&&!adminError) loadAdmin();
 }
 function resetSession(message='') {
