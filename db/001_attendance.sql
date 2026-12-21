@@ -35,6 +35,27 @@ BEGIN
   END IF;
 END
 $$;
+-- Backfill only when installing the column, not whenever the app starts.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'attendance_private.semesters'::regclass AND attname = 'is_active'
+      AND NOT attisdropped
+  ) THEN
+    ALTER TABLE attendance_private.semesters ADD COLUMN is_active boolean NOT NULL DEFAULT false;
+    WITH latest AS (
+      SELECT DISTINCT ON (owner) owner, id
+      FROM attendance_private.semesters
+      ORDER BY owner, created_at DESC, id DESC
+    )
+    UPDATE attendance_private.semesters s SET is_active = true
+    FROM latest WHERE s.owner = latest.owner AND s.id = latest.id;
+  END IF;
+END
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_semesters_one_active
+  ON attendance_private.semesters (owner) WHERE is_active;
 CREATE TABLE IF NOT EXISTS attendance_private.subjects (
   owner uuid NOT NULL, id uuid NOT NULL, semester_id uuid NOT NULL, name text NOT NULL,
   target integer CHECK (target BETWEEN 1 AND 100),

@@ -110,7 +110,7 @@ async function api(path, method='GET', payload, owner=path==='/api/session'?null
   const r = await fetch(path, {method, credentials:'same-origin', cache:'no-store', headers:{...(payload===undefined?{}:{'Content-Type':'application/json'}), ...(owner?{'X-Attendance-Account':owner}:{})}, body:payload === undefined ? undefined : JSON.stringify(payload)});
   let b;
   try { b = await r.json(); } catch { b = {}; }
-  if (!r.ok) throw Object.assign(new Error(b.error || 'That request could not be completed.'),{status:r.status});
+  if (!r.ok) throw Object.assign(new Error(b.error || 'That request could not be completed.'),{status:r.status,code:b.code});
   return b;
 }
 function alertToast(message, undo) {
@@ -133,8 +133,28 @@ function routeInfo() {
   if (a==='admin') return {name:'admin'};
   return {name:allowedTabs.includes(a)?a:'today'};
 }
-function semester() { return data.semesters.find(s=>s.id===activeSemester) || data.semesters[0]; }
-function visibleSubjects() { return data.subjects.filter(s=>s.semesterId===semester()?.id); }
+function lifecycleReady() {
+  return data.semesterLifecycle===true && data.semesters.every(s=>typeof s.isActive==='boolean') && data.semesters.filter(s=>s.isActive).length<=1;
+}
+function currentSemester() { return lifecycleReady()?data.semesters.find(s=>s.isActive):undefined; }
+function semester() { return data.semesters.find(s=>s.id===activeSemester)||currentSemester()||data.semesters[0]; }
+function semesterForSubject(id) {
+  const subject=data.subjects.find(s=>s.id===id);
+  return subject?data.semesters.find(s=>s.id===subject.semesterId):undefined;
+}
+function subjectWritable(id) { return lifecycleReady()&&semesterForSubject(id)?.isActive===true; }
+function assertLifecycle() { if(!lifecycleReady())throw new Error('Update the backend and reload before changing semesters or attendance.'); }
+function assertWritable(id) {
+  assertLifecycle();
+  if(!subjectWritable(id))throw new Error('This semester is closed. Its attendance is read-only.');
+}
+const isAccountMismatch = e => e.status===409 && (e.code==='ACCOUNT_MISMATCH'||/different account|account changed/i.test(e.message));
+const isClosedSemester = e => e.code==='SEMESTER_CLOSED';
+function semesterBadge(sem) {
+  if(!lifecycleReady())return '';
+  return sem.isActive?'<span class="semester-state active">Active</span>':'<span class="semester-state closed">Closed</span>';
+}
+function updateNotice() { return '<div class="notice">Update the backend to use semester controls. Existing attendance is still available in History.</div>'; }
 function tally(entries) {
   const p=entries.reduce((n,e)=>n+Number(e.status==='present'),0), total=entries.length;
   return {p,total,a:total-p,percent:total?Math.round((100*p/total)*10)/10:0};
@@ -160,23 +180,23 @@ function auth() {
     </form></div></main>`;
 }
 function today() {
-  const sem=semester(), subjects=visibleSubjects();
+  const sem=currentSemester(), subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
   const ids=new Set(subjects.map(s=>s.id));
   const {p,total,percent}=tally(data.entries.filter(e=>ids.has(e.subjectId)));
   return `<h1>Today</h1>
-    ${sem?`<label class="select-row">${icon('school')}<select aria-label="Current semester" id="semester-select">${data.semesters.map(s=>`<option value="${attr(s.id)}" ${s.id===sem.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:``}
+    ${sem?`<div class="select-row active-semester-summary"><span class="identity">${icon('school')}<span><strong>${esc(sem.name)}</strong><small class="subtle semester-dates">${esc(semesterDates(sem))}</small></span></span>${semesterBadge(sem)}</div>`:!lifecycleReady()?updateNotice():''}
     <div class="hero"><strong>${percent}%</strong><span>${total?`${p} of ${total} ${total===1?"class":"classes"} attended`:'No classes yet'}</span></div>
     <section class="section" aria-labelledby="quick"><div class="section-title"><h2 id="quick">Quick mark</h2><span class="small subtle">${dateText(ymd())}</span></div>
-    ${subjects.length?`<div class="quick-grid">${subjects.map(s=>`<article class="card quick-card">${`<a class="quick-name" href="/subject/${attr(s.id)}">${icon('subject')}<span>${esc(s.name)}</span></a>`}<div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(s.id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(s.id)}">${icon('cross')} Absent</button></div></article>`).join('')}</div>`:empty(sem?'No subjects yet':'Start with a semester',sem?'Add a subject to start recording classes.':'Add a semester to organize your subjects.',sem?plainBtn('add-subject','Add subject','primary','plus'):plainBtn('add-semester','Add semester','primary','plus'))}</section>`;
+    ${subjects.length?`<div class="quick-grid">${subjects.map(s=>`<article class="card quick-card">${`<a class="quick-name" href="/subject/${attr(s.id)}">${icon('subject')}<span>${esc(s.name)}</span></a>`}<div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(s.id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(s.id)}">${icon('cross')} Absent</button></div></article>`).join('')}</div>`:empty(sem?'No subjects yet':'No active semester',sem?'Add a subject to start recording classes.':'Your past attendance stays in History.',sem?plainBtn('add-subject','Add subject','primary','plus'):lifecycleReady()?plainBtn('add-semester','Add semester','primary','plus'):'')}</section>`;
 }
 function semesters() {
-  const sem = semester(), subjects=visibleSubjects();
-  return `<h1>Semesters</h1><section class="section"><div class="semesters">${data.semesters.map(s=>`<button type="button" class="linkrow ${sem?.id===s.id?'active':''}" data-action="choose-semester" data-id="${attr(s.id)}" aria-pressed="${sem?.id===s.id}"><span class="identity">${icon('school')}<span><strong>${esc(s.name)}</strong><small class="subtle semester-dates">${esc(semesterDates(s))}</small></span></span>${sem?.id===s.id?icon('check'):icon('right')}</button>`).join('')}</div>
-    ${plainBtn('add-semester','Add semester','primary wide','plus')}</section>
-    ${sem?`<section class="section"><div class="section-title"><h2>Subjects</h2>${plainBtn('edit-semester','Edit semester','outline','pencil')}</div>${subjects.length?`<div class="subject-list">${subjects.map(s=>{
+  const sem=semester(),active=currentSemester(),subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
+  return `<h1>Semesters</h1><section class="section"><div class="semesters">${data.semesters.map(s=>`<button type="button" class="linkrow ${sem?.id===s.id?'active':''}" data-action="choose-semester" data-id="${attr(s.id)}" aria-pressed="${sem?.id===s.id}"><span class="identity">${icon('school')}<span><strong>${esc(s.name)}</strong><small class="subtle semester-dates">${esc(semesterDates(s))}</small></span></span>${semesterBadge(s)||(sem?.id===s.id?icon('check'):icon('right'))}</button>`).join('')}</div>
+    ${!lifecycleReady()?updateNotice():active?'':plainBtn('add-semester','Add semester','primary wide','plus')}</section>
+    ${sem?`<section class="section"><div class="section-title"><h2>Subjects</h2>${lifecycleReady()?plainBtn('edit-semester','Edit semester','outline','pencil'):''}</div>${subjects.length?`<div class="subject-list">${subjects.map(s=>{
       const n=tally(data.entries.filter(e=>e.subjectId===s.id));
       return `<a class="card subject-card" href="/subject/${attr(s.id)}"><span class="row"><span class="identity">${icon('subject')}<strong>${esc(s.name)}</strong></span><strong>${n.percent}%</strong></span><meter min="0" max="100" low="${s.target ?? data.target}" optimum="100" value="${n.percent}" aria-label="Attendance percentage"></meter><small class="subtle">${n.total?`${n.p} attended of ${n.total}`:'No classes yet'}</small></a>`;
-    }).join('')}</div>`:empty('No subjects yet','Keep each subject’s attendance separate.')}${plainBtn('add-subject','Add subject','outline wide','plus')}</section>`:''}`;
+    }).join('')}</div>`:empty('No subjects yet',sem.id===active?.id?'Keep each subject’s attendance separate.':'No subjects were recorded for this semester.')}${sem.id===active?.id?`${plainBtn('add-subject','Add subject','outline wide','plus')}${plainBtn('close-semester','Close semester','outline danger wide','lock')}`:lifecycleReady()?'<div class="notice info">Closed semester · attendance is read-only.</div>':''}</section>`:''}`;
 }
 function records(rows, showSubject=true) {
   const grouped=new Map();
@@ -190,25 +210,26 @@ function records(rows, showSubject=true) {
     const ordinal=group.length>1?` · Class ${group.length-group.indexOf(e.id)}`:'';
     const name=data.subjects.find(s=>s.id===e.subjectId)?.name || 'Subject';
     const day=`${dateText(e.date)}${ordinal}`;
-    return `<div class="record">${icon('calendar')}<div class="record-label">${showSubject?`<strong>${esc(name)}</strong>`:''}<small>${esc(day)}</small></div><span class="pill ${e.status==='present'?'present':'absent'}">${e.status==='present'?'Present':'Absent'}</span><button class="icon-btn bare" type="button" data-action="edit-entry" data-id="${attr(e.id)}" aria-label="Edit attendance for ${attr(name)}, ${attr(day)}" title="Edit attendance">${icon('pencil')}</button></div>`;
+    return `<div class="record">${icon('calendar')}<div class="record-label">${showSubject?`<strong>${esc(name)}</strong>`:''}<small>${esc(day)}</small></div><span class="pill ${e.status==='present'?'present':'absent'}">${e.status==='present'?'Present':'Absent'}</span>${subjectWritable(e.subjectId)?`<button class="icon-btn bare" type="button" data-action="edit-entry" data-id="${attr(e.id)}" aria-label="Edit attendance for ${attr(name)}, ${attr(day)}" title="Edit attendance">${icon('pencil')}</button>`:''}</div>`;
   }).join('')}</div>`:empty('No classes recorded','Entries will appear here after you mark attendance.');
 }
 const latest=(a,b)=>b.date.localeCompare(a.date);
 function subject(id) {
   const s=data.subjects.find(s=>s.id===id);
   if (!s) return `<h1>Subject</h1>${empty('Subject not available','Return to your semesters to choose a subject.', '<a class="btn outline" href="/semesters">View semesters</a>')}`;
+  const writable=subjectWritable(id);
   const entries=data.entries.filter(e=>e.subjectId===id).sort(latest);
   const n=tally(entries), target=s.target??data.target, threshold=target*n.total, excess=100*n.p-threshold;
   const warning=!n.total?'No classes yet. Mark one to start tracking.':excess>=0?`Classes you can miss: ${Math.floor(excess/target)}`:target===100?'A 100% target is no longer reachable after an absence.':`Classes to attend to reach target: ${Math.ceil((-excess)/(100-target))}`;
   return `<a class="identity" href="/semesters">${icon('arrow')} <span>Semesters</span></a><h1>${esc(s.name)}</h1>
     <div class="subject-summary"><div class="stats"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="ring-color"><stop stop-color="#5938f1"/><stop offset="1" stop-color="#4232d1"/></linearGradient></defs><circle cx="60" cy="60" r="52" fill="none" stroke="#e7eaf4" stroke-width="11"/>${n.percent?`<circle cx="60" cy="60" r="52" pathLength="100" fill="none" stroke="url(#ring-color)" stroke-width="11" stroke-linecap="round" stroke-dasharray="${n.percent} 100"/>`:''}</svg><strong>${n.percent}%</strong></div>
     <div class="legend"><span class="identity"><i class="dot"></i> ${n.p} present</span><span class="identity"><i class="dot miss"></i> ${n.a} absent</span><span class="identity">${icon('target')} ${target}% target</span></div></div>
-    <div class="notice">${icon('warning')}<span>${warning}</span></div>
-    <div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(id)}">${icon('cross')} Absent</button></div>
-    </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2><button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button></div>${records(entries,false)}</section>`;
+    ${writable?`<div class="notice">${icon('warning')}<span>${warning}</span></div>
+    <div class="actions"><button class="btn present" type="button" data-action="mark-present" data-id="${attr(id)}">${icon('check')} Present</button><button class="btn absent" type="button" data-action="mark-absent" data-id="${attr(id)}">${icon('cross')} Absent</button></div>`:lifecycleReady()?'<div class="notice info">Closed semester · attendance is read-only.</div>':updateNotice()}
+    </div><section class="section subject-records"><div class="section-title"><h2>Class history</h2>${writable?`<button class="btn outline" type="button" data-action="new-entry" data-id="${attr(id)}">Add past class</button>`:''}</div>${records(entries,false)}</section>`;
 }
 function historyPage() {
-  const sem=data.semesters.find(s=>s.id===historySemester)||semester();
+  const sem=data.semesters.find(s=>s.id===historySemester)||currentSemester()||semester();
   if((sem?.id||'')!==historySemester) setHistorySemester(sem);
   const subjects=sem?data.subjects.filter(s=>s.semesterId===sem.id):[];
   const subjectIds=new Set(subjects.map(s=>s.id));
@@ -221,13 +242,13 @@ function historyPage() {
   const rows=scoped.filter(e=>!selectedDay||e.date===selectedDay).sort(latest);
   return `<h1>History</h1><div class="history-calendar"><div class="history-semester">
   <label class="field"><span>Semester</span><select id="history-semester" aria-label="History semester" ${sem?'':'disabled'}>${sem?data.semesters.map(s=>`<option value="${attr(s.id)}" ${s.id===sem.id?'selected':''}>${esc(s.name)}</option>`).join(''):'<option>No semesters yet</option>'}</select></label>
-  ${sem?`<small class="subtle semester-dates">${esc(semesterDates(sem))}</small>`:''}</div><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
+  ${sem?`<small class="subtle semester-dates">${esc(semesterDates(sem))}</small>${semesterBadge(sem)}`:''}</div><div class="select-row">${iconBtn('previous-month','Previous month','left','bare')}<strong class="month">${start.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</strong>${iconBtn('next-month','Next month','right','bare')}</div>
   <div class="calendar card" aria-label="Attendance calendar">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>`<span class="weekday">${x}</span>`).join('')}${'<span></span>'.repeat(start.getDay())}${Array.from({length:days},(_,i)=>{
     const dayDate=new Date(start);dayDate.setDate(i+1);const day=ymd(dayDate);const matches=scoped.filter(e=>e.date===day);
     return `<button type="button" class="day ${matches.length?'has':''} ${matches.length&&matches.every(e=>e.status==='absent')?'absent-day':''}" data-action="choose-day" data-date="${day}" aria-label="${dateText(day)}, ${matches.length} classes" aria-pressed="${selectedDay===day}">${i+1}</button>`;
   }).join('')}</div></div>
   <div class="history-records"><div class="filters"><strong>${selectedDay?dateText(selectedDay):'This month'}</strong><select id="history-filter" aria-label="Filter by subject" ${sem?'':'disabled'}><option value="">All subjects</option>${subjects.map(s=>`<option value="${attr(s.id)}" ${filterSubject===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
-  ${records(rows)}</div>`;
+  ${sem&&lifecycleReady()&&!sem.isActive?'<div class="notice info">Closed semester · attendance is read-only.</div>':''}${records(rows)}</div>`;
 }
 function setting(action,label,glyph,end='',style='') {
   return `<button type="button" data-action="${action}" class="linkrow ${style}"><span class="identity">${icon(glyph)}<strong>${esc(label)}</strong></span>${end || icon('right')}</button>`;
@@ -258,9 +279,10 @@ function render() {
   route=routeInfo();
   const body={today,semesters,history:historyPage,settings,subject:()=>subject(route.id),admin}[route.name]();
   const nav=allowedTabs.map((tab,i)=>`<a href="/${tab}" ${tab===route.name||(tab==='semesters'&&route.name==='subject')||(tab==='settings'&&route.name==='admin')?'aria-current="page"':''}>${icon(navIcons[i])}<span>${navLabels[i]}</span></a>`).join('');
-  const n=queue.length;
+  const blocked=queue.filter(row=>row.blocked).length;
+  const n=queue.length-blocked;
   const status=!online?`<div class="notice info" role="status">${icon('wifi')}<span>Offline${n?` · ${n} pending ${n===1?'change':'changes'}`:''}.${trusted?' New class marks sync when you reconnect.':' Enable offline attendance while online to mark without a connection.'}</span></div>`:n?`<div class="notice info" role="status">${icon('wifi')}<span>${n} pending ${n===1?'change':'changes'}.</span>${plainBtn('sync','Sync now','outline')}</div>`:'';
-  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page page--${route.name}">${status}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
+  app.innerHTML=`<div class="shell"><header class="top"><a href="/today" aria-label="Attendance Tracker home">${brand}</a><button class="icon-btn avatar" type="button" data-action="account" aria-label="Account" title="Account">${icon('user')}</button></header><main class="page page--${route.name}">${status}${blocked?`<div class="notice" role="status"><span>${blocked} unsynced ${blocked===1?'change belongs':'changes belong'} to a closed semester. ${blocked===1?'It is':'They are'} not included in attendance.</span>${plainBtn('review-conflicts','Review pending changes','outline')}</div>`:''}${body}</main><nav aria-label="Main navigation" class="nav">${nav}</nav></div>`;
   if (route.name==='admin'&&user.role==='admin'&&online&&adminUsers===null&&!adminError) loadAdmin();
 }
 function resetSession(message='') {
@@ -275,7 +297,7 @@ function resetSession(message='') {
 }
 function isNetwork(e) { return !e.status; }
 function showError(e) {
-  if(e.status===409&&user){resetSession('Your account changed in another tab. Log in to continue.');return;}
+  if(isAccountMismatch(e)&&user){resetSession('Your account changed in another tab. Log in to continue.');return;}
   if (e.status===401 || e.status===403) {
     if (user) {
       if (e.status===403 && route?.name==='admin') { alertToast(e.message);return; }
@@ -288,6 +310,11 @@ function showError(e) {
 function takeCached(cached) {
   if (!cached?.user?.id || !cached?.data || !Array.isArray(cached.queue)) return false;
   user=cached.user; data=cached.data; queue=cached.queue; activeSemester=cached.activeSemester||''; verifiedAt=cached.verifiedAt||0; trusted=true;
+  // A cache from before lifecycle support may contain optimistic changes.
+  // Keep the queue but show only the last known saved state until reconnected.
+  if(!lifecycleReady()){
+    for(const row of [...queue].reverse())if(!row.blocked)patchEntries({id:row.id,value:row.previous||null});
+  }
   return true;
 }
 async function reconnect({initial=false}={}) {
@@ -306,14 +333,13 @@ async function reconnect({initial=false}={}) {
     if (!me && saved?.user?.id===session.user.id) takeCached(saved);
     if (saved?.user?.id && saved.user.id!==session.user.id) removeSaved();
     user=session.user; online=true; verifiedAt=Date.now(); bootError=''; authError='';
-    data=fresh;
-    for (const operation of queue) applyLocal(operation);
+    adoptFresh(fresh);
     save();
     if (initial&&['/','/login','/signup'].includes(location.pathname)) setRoute('/today',true); else render();
     if (queue.length) processQueue();
   } catch (e) {
     if(epoch!==requestEpoch) return;
-    if(e.status===401 || e.status===403 || e.status===409) {
+    if(e.status===401 || e.status===403 || isAccountMismatch(e)) {
       const message=me?'Your session ended. Log in again to continue.':'';
       resetSession(message);
     } else if (isNetwork(e) || e.status>=500) {
@@ -331,7 +357,7 @@ async function loadAdmin() {
   adminLoading=true;
   const epoch=requestEpoch;
   try { const response=await api('/api/admin/users');if(epoch===requestEpoch) {adminUsers=response.users;adminError='';} }
-  catch(e) { if(epoch===requestEpoch){if(e.status===409)resetSession("Your account changed in another tab. Log in to continue.");else adminError=e.message;} }
+  catch(e) { if(epoch===requestEpoch){if(isAccountMismatch(e))resetSession("Your account changed in another tab. Log in to continue.");else adminError=e.message;} }
   finally { adminLoading=false;if(epoch===requestEpoch&&route?.name==='admin') render(); }
 }
 function patchEntries(operation) {
@@ -342,36 +368,64 @@ function patchEntries(operation) {
     if(index===-1) data.entries.unshift(entry);else data.entries[index]=entry;
   }
 }
-function applyLocal(operation) { patchEntries(operation); }
+function operationSubject(operation) {
+  return operation.value?.subjectId||operation.previous?.subjectId||data.entries.find(e=>e.id===operation.id)?.subjectId;
+}
+function applyLocal(operation) {
+  if(!operation.blocked && subjectWritable(operationSubject(operation)))patchEntries(operation);
+}
+function adoptFresh(fresh) {
+  data=fresh;
+  if(lifecycleReady()){
+    for(const operation of queue) {
+      const sem=semesterForSubject(operationSubject(operation));
+      if(sem?.isActive===false) operation.blocked=true;
+    }
+  }
+  for(const operation of queue)applyLocal(operation);
+}
+function rejectClosed(operation) {
+  const subjectId=operationSubject(operation);
+  const sem=semesterForSubject(subjectId);
+  if(sem)sem.isActive=false;
+  // Restore the last known server state, earliest pending change last.
+  const related=queue.filter(row=>row===operation||(sem&&semesterForSubject(operationSubject(row))?.id===sem.id));
+  for(const row of related.filter(row=>!row.blocked).reverse()) {
+    patchEntries({id:row.id,value:row.previous||null});
+    row.blocked=true;
+  }
+}
 async function deliver(operation, owner) {
   const path=`/api/entries/${encodeURIComponent(operation.id)}`;
   if (operation.value===null) await api(path,'DELETE',undefined,owner);
   else await api(path,'PUT',operation.value,owner);
 }
 async function processQueue() {
-  if (processing || !online || !user || !queue.length) return processing;
+  if (processing || !online || !user || !lifecycleReady() || !queue.some(row=>!row.blocked)) return processing;
   const owner=user.id, epoch=requestEpoch;
   const task=(async()=>{
-    while(online && epoch===requestEpoch && user?.id===owner && queue.length) {
-      const operation=queue[0];
+    while(online && epoch===requestEpoch && user?.id===owner && lifecycleReady()) {
+      const operation=queue.find(row=>!row.blocked);
+      if(!operation)break;
       try {
         if (operation.owner && operation.owner!==owner) throw Object.assign(new Error('Account changed. Log in again.'),{status:409});
         await deliver(operation,owner);
         if(epoch!==requestEpoch) return;
-        queue.shift(); save();
+        queue=queue.filter(row=>row!==operation); save();
       } catch(e) {
         if(epoch!==requestEpoch) return;
-        if(e.status===401 || e.status===403 || e.status===409) { resetSession('Your account session changed. Log in again to continue.'); return; }
+        if(e.status===401 || e.status===403 || isAccountMismatch(e)) { resetSession('Your account session changed. Log in again to continue.'); return; }
         if(isNetwork(e)) {online=false;render();return;}
         if(e.status>=500 || e.status===429) {render();alertToast('Couldn’t sync yet. Your changes are still saved on this device.');return;}
-        queue.shift();
+        if(isClosedSemester(e))rejectClosed(operation);
+        else queue=queue.filter(row=>row!==operation);
         try {
           const fresh=await api('/api/data');
           if(epoch!==requestEpoch) return;
-          data=fresh; for(const row of queue) applyLocal(row);
+          adoptFresh(fresh);
         } catch {
           if(epoch!==requestEpoch) return;
-          if(!queue.some(other=>other.id===operation.id)) {
+          if(!operation.blocked&&!queue.some(other=>other.id===operation.id)) {
             if(operation.previous) patchEntries({id:operation.id,value:operation.previous});
             else patchEntries({id:operation.id,value:null});
           }
@@ -389,6 +443,7 @@ function onlineOnly() {
 }
 async function changeEntry(id,value,{message='',undo=false}={}) {
   if (!user) return;
+  assertWritable(value?.subjectId||data.entries.find(e=>e.id===id)?.subjectId);
   if(!online&&!trusted) throw new Error('You’re offline. Enable offline attendance in Settings while connected.');
   if(!online&&Date.now()-verifiedAt>86400000) throw new Error('Reconnect to verify this session before recording more classes.');
   const owner=user.id, epoch=requestEpoch;
@@ -401,7 +456,8 @@ async function changeEntry(id,value,{message='',undo=false}={}) {
       queue.pop();
       patchEntries({id,value:operation.previous});
       if(!online) throw new Error('Device storage is full or unavailable. Nothing was saved.');
-      await deliver(operation,owner);
+      try{await deliver(operation,owner);}
+      catch(e){if(isClosedSemester(e))await refreshData();throw e;}
       if(epoch!==requestEpoch) return;
       applyLocal(operation);
     }
@@ -410,7 +466,13 @@ async function changeEntry(id,value,{message='',undo=false}={}) {
     try { await deliver(operation,owner); }
     catch(e) {
       if(isNetwork(e)){online=false;render();}
-      if(e.status===409){resetSession('Your account changed in another tab. Log in to continue.');return;}
+      if(isAccountMismatch(e)){resetSession('Your account changed in another tab. Log in to continue.');return;}
+      if(isClosedSemester(e)){
+        const sem=semesterForSubject(operationSubject(operation));
+        if(sem)sem.isActive=false;
+        save();render();
+        await refreshData();
+      }
       throw e;
     }
     if(epoch!==requestEpoch) return;
@@ -434,7 +496,7 @@ function openModal(title,markup,listener) {
     error.textContent='';
     try { await listener(new FormData(form),button); if(dialog.open)dialog.close(); }
     catch(e) {
-      if(e.status===409) resetSession('Your account changed in another tab. Log in to continue.');
+      if(isAccountMismatch(e)) resetSession('Your account changed in another tab. Log in to continue.');
       else if (e.status===401) resetSession('Your session ended. Log in again to continue.');
       else if (dialog.open) error.textContent=e.message;
     } finally { if(button)button.disabled=false; }
@@ -445,14 +507,14 @@ async function refreshData() {
   const epoch=requestEpoch;
   const fresh=await api('/api/data');
   if(epoch!==requestEpoch)return;
-  data=fresh;for(const pending of queue) applyLocal(pending);save();render();
+  adoptFresh(fresh);save();render();
 }
 async function mark(id,status) {
-  if(!data.subjects.some(s=>s.id===id)) return;
+  assertWritable(id);
   await changeEntry(crypto.randomUUID(),{subjectId:id,date:ymd(),status},{message:`Marked ${status}.`,undo:true});
 }
 function entryEditor(subjectId, entry=null) {
-  if(!data.subjects.some(s=>s.id===subjectId)) return;
+  assertWritable(subjectId);
   openModal(entry?'Edit attendance':'Add a class',`<label class="field">Class date<input type="date" name="date" required max="${ymd()}" value="${attr(entry?.date||ymd())}"></label>
     <label class="field">Attendance<select name="status" aria-label="Attendance"><option value="present">Present</option><option value="absent" ${entry?.status==='absent'?'selected':''}>Absent</option></select></label>
     ${submit('Save attendance')}${entry?plainBtn('delete-entry','Remove entry','outline danger'):''}`, async fields=>{
@@ -502,7 +564,9 @@ async function act(action,button) {
     case 'account': openModal('Account',`<p><strong>Email</strong><br>${esc(user.email)}</p><p class="small">Your semesters and attendance are private to this account.</p>`);break;
     case 'add-semester': case 'edit-semester': {
       onlineOnly();
+      assertLifecycle();
       const edit=action==='edit-semester';
+      if(!edit&&currentSemester())throw new Error('Close the active semester before starting a new one.');
       const selected=edit?semester():null;
       if(edit&&!selected)break;
       const id=selected?.id||crypto.randomUUID();
@@ -515,15 +579,62 @@ async function act(action,button) {
         if(!validMonth(startMonth)||!validMonth(endMonth))throw new Error('Enter a valid start and end month (YYYY-MM).');
         if(endMonth<startMonth)throw new Error('End month must be the same as or after start month.');
         try{await api(`/api/semesters/${encodeURIComponent(id)}`,'PUT',{name,startMonth,endMonth});}
-        catch(e){if(e.status===404&&e.message==='Not found.')throw new Error('The server hasn’t received the semester dates update yet. Try again after the deployment finishes.');throw e;}
+        catch(e){
+          if(e.status===404&&e.message==='Not found.')throw new Error('The server hasn’t received the semester dates update yet. Try again after the deployment finishes.');
+          if(e.code==='ACTIVE_SEMESTER_EXISTS')await refreshData();
+          throw e;
+        }
         setActiveSemester(id);await refreshData();setRoute('/semesters');
       });break;
     }
-    case 'add-subject':
-      onlineOnly();
-      openModal('Add subject',`<label class="field">Subject name<input name="name" required maxlength="80" placeholder="e.g. Data Structures"></label><label class="field">Subject target (%) <span class="small subtle">Optional. Leave blank to use your account target.</span><input type="number" name="target" min="1" max="100" step="1" placeholder="${data.target}"></label>${submit('Save subject')}`,async fields=>{
-        const target=fields.get('target');await api('/api/subjects','POST',{id:crypto.randomUUID(),semesterId:semester().id,name:fields.get('name').trim(),...(target?{target:Number(target)}:{})});await refreshData();
+    case 'close-semester': {
+      if(!online)throw new Error('Reconnect to the internet before closing the semester.');
+      assertLifecycle();
+      const active=currentSemester();
+      if(!active||semester()?.id!==active.id)throw new Error('Only the active semester can be closed.');
+      if(queue.length)throw new Error('Sync or resolve your pending attendance changes before closing the semester.');
+      openModal('Close semester?',`<p><strong>${esc(active.name)}</strong> will become read-only. Its subjects and attendance will stay in History. You can then start a new semester.</p>${submit('Confirm close')}`,async()=>{
+        if(!online)throw new Error('Reconnect to the internet before closing the semester.');
+        if(queue.length)throw new Error('Sync or resolve your pending attendance changes before closing the semester.');
+        if(currentSemester()?.id!==active.id)throw new Error('This semester is no longer active.');
+        const epoch=requestEpoch;
+        await api(`/api/semesters/${encodeURIComponent(active.id)}/close`,'POST',{});
+        if(epoch!==requestEpoch)return;
+        const updated=data.semesters.find(s=>s.id===active.id);
+        if(updated)updated.isActive=false;
+        setActiveSemester(active.id);save();render();
+        await refreshData();alertToast('Semester closed. Its attendance is saved in History.');
       });break;
+    }
+    case 'review-conflicts': {
+      const conflicts=queue.filter(row=>row.blocked);
+      if(!conflicts.length)return;
+      const details=conflicts.map(row=>{
+        const value=row.value||row.previous;
+        const subject=data.subjects.find(s=>s.id===value?.subjectId);
+        return `<li>${esc(subject?.name||'Class')} · ${esc(value?.date||'Date unavailable')} · ${esc(row.value?.status||'Removal')}</li>`;
+      }).join('');
+      openModal('Review pending changes',`<p>Their semester was closed before this device could sync. These changes were not included in attendance.</p><ul>${details}</ul><p>Discard only these unsynced changes? Saved attendance will not be changed.</p>${submit('Discard rejected changes')}`,async()=>{
+        const previousQueue=queue;
+        queue=queue.filter(row=>!conflicts.includes(row));
+        if(!save()){queue=previousQueue;throw new Error('Couldn’t update this device’s saved changes.');}
+        render();alertToast('Rejected changes discarded. Saved attendance is unchanged.');
+      });break;
+    }
+    case 'add-subject': {
+      onlineOnly();
+      assertLifecycle();
+      // Today is always active, even after browsing a closed semester.
+      const active=currentSemester();
+      if(!active||(route?.name!=='today'&&semester()?.id!==active.id))throw new Error('Add subjects from the active semester.');
+      openModal('Add subject',`<label class="field">Subject name<input name="name" required maxlength="80" placeholder="e.g. Data Structures"></label><label class="field">Subject target (%) <span class="small subtle">Optional. Leave blank to use your account target.</span><input type="number" name="target" min="1" max="100" step="1" placeholder="${data.target}"></label>${submit('Save subject')}`,async fields=>{
+        if(currentSemester()?.id!==active.id)throw new Error('This semester is no longer active.');
+        const target=fields.get('target');
+        try{await api('/api/subjects','POST',{id:crypto.randomUUID(),semesterId:active.id,name:fields.get('name').trim(),...(target?{target:Number(target)}:{})});}
+        catch(e){if(isClosedSemester(e))await refreshData();throw e;}
+        await refreshData();
+      });break;
+    }
     case 'choose-semester': setActiveSemester(button.dataset.id);save();render();break;
     case 'mark-present': case 'mark-absent':
       button.disabled=true;try{await mark(button.dataset.id,action.slice(5));}finally{button.disabled=false;}break;
@@ -598,7 +709,6 @@ app.addEventListener('submit',async event=>{
   }
 });
 app.addEventListener('change',event=>{
-  if(event.target.id==='semester-select'){setActiveSemester(event.target.value);save();render();}
   if(event.target.id==='history-semester'){setHistorySemester(data.semesters.find(s=>s.id===event.target.value));render();app.querySelector('#history-semester')?.focus();}
   if(event.target.id==='history-filter'){filterSubject=event.target.value;render();}
 });

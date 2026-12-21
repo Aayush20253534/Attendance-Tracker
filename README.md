@@ -41,9 +41,11 @@ Sign in normally, then open **Settings → Admin**. The console lists registered
 
 ## Semesters and history
 
-- Choose a start month and end month when creating a semester. A one-month semester is allowed. Use **Edit semester** to set a period for an older semester. Existing classes are preserved.
+- Only one semester can be active per account. New subjects and attendance belong only to that semester. Select **Close semester** on the Semesters page before creating the next one. Closing is manual, not triggered by the end month.
+- Choose a start and end month when creating a semester. A one-month semester is allowed. Edit semester details to correct an older semester's dates without reopening it. Closed semesters and their existing attendance remain available to view, but attendance can no longer be changed.
+- For existing accounts with multiple semesters, the most recently created semester becomes active the first time this update runs. The others stay in History; no data is removed. Sync pending offline attendance before closing a semester.
 - On **History**, pick a semester before filtering to a subject. The calendar and attendance records use only that semester. The entered period helps choose the initial month without hiding previously recorded classes.
-- If deploying the optional Vercel frontend separately, bring Render’s Express service up to the same commit. The dated semester form needs the new API.
+- If deploying the optional Vercel frontend separately, bring Render’s Express service up to the same commit. The dated semester form and the active-semester controls need the new API.
 
 ## Attendance rules
 

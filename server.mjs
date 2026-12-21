@@ -229,12 +229,12 @@ export async function createApp(options = {}) {
   api.get('/data', async (req,res)=>{
     const user=await signedIn(req);
     const [semesters,subjects,entries]=await Promise.all([
-      rows(db,'SELECT id,name,start_month AS "startMonth",end_month AS "endMonth" FROM attendance_private.semesters WHERE owner=$1 ORDER BY created_at DESC,id',user.id),
+      rows(db,'SELECT id,name,start_month AS "startMonth",end_month AS "endMonth",is_active AS "isActive" FROM attendance_private.semesters WHERE owner=$1 ORDER BY created_at DESC,id',user.id),
       rows(db,'SELECT id,semester_id AS "semesterId",name,target FROM attendance_private.subjects WHERE owner=$1 ORDER BY name,id',user.id),
       rows(db,`SELECT id,subject_id AS "subjectId", to_char(lesson_date,'YYYY-MM-DD') AS date,status
          FROM attendance_private.entries WHERE owner=$1 ORDER BY lesson_date DESC,created_at DESC,id`,user.id),
     ]);
-    res.json({semesters,subjects,entries,target:user.target});
+    res.json({semesters,subjects,entries,target:user.target,semesterLifecycle:true});
   });
   const adminCheck = user => { if (user.role !== 'admin') throw failure(403,'Admin access required.'); };
   const mutation = (action,{status=200,admin=false,withBody=true}={}) => async (req,res)=>{
@@ -245,33 +245,72 @@ export async function createApp(options = {}) {
     });
     res.status(status).json(data ?? {ok:true});
   };
-  api.post('/semesters', mutation(async (tx,user,b)=>{
-    const months=validateSemesterRange(b.startMonth,b.endMonth,true);
-    await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name,start_month,end_month) VALUES ($1,$2,$3,$4,$5)
-      ON CONFLICT(owner,id) DO NOTHING`,[user.id,validateId(b.id),validateName(b.name),...months]);
+  const closedSemester=()=>Object.assign(failure(409,'This semester is closed. Its subjects and attendance are read-only.'),{apiCode:'SEMESTER_CLOSED'});
+  async function createSemester(tx,user,id,name,months) {
+    // signedIn(...,true) holds the owner's row lock until commit. The partial
+    // unique index separately enforces the invariant for other SQL writers.
+    if (await row(tx,'SELECT 1 FROM attendance_private.semesters WHERE owner=$1 AND is_active',user.id)) {
+      throw Object.assign(failure(409,'Close your active semester before creating another.'),{apiCode:'ACTIVE_SEMESTER_EXISTS'});
+    }
+    try {
+      await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name,start_month,end_month,is_active)
+        VALUES ($1,$2,$3,$4,$5,true)`,[user.id,id,name,...months]);
+    } catch (error) {
+      if (error.code==='23505' && error.constraint==='attendance_semesters_one_active') {
+        throw Object.assign(failure(409,'Close your active semester before creating another.'),{apiCode:'ACTIVE_SEMESTER_EXISTS'});
+      }
+      throw error;
+    }
+  }
+  api.post('/semesters',mutation(async (tx,user,b)=>{
+    const id=validateId(b.id), name=validateName(b.name), months=validateSemesterRange(b.startMonth,b.endMonth,true);
+    if (!await row(tx,'SELECT 1 FROM attendance_private.semesters WHERE owner=$1 AND id=$2',user.id,id)) {
+      await createSemester(tx,user,id,name,months);
+    }
   },{status:201}));
-  api.put('/semesters/:id', mutation(async (tx,user,b,req)=>{
-    const months=validateSemesterRange(b.startMonth,b.endMonth);
-    await tx.query(`INSERT INTO attendance_private.semesters (owner,id,name,start_month,end_month) VALUES ($1,$2,$3,$4,$5)
-      ON CONFLICT(owner,id) DO UPDATE SET name=excluded.name,start_month=excluded.start_month,end_month=excluded.end_month`,
-      [user.id,validateId(req.params.id),validateName(b.name),...months]);
+  api.put('/semesters/:id',mutation(async (tx,user,b,req)=>{
+    const id=validateId(req.params.id),name=validateName(b.name),months=validateSemesterRange(b.startMonth,b.endMonth);
+    const updated=await row(tx,`UPDATE attendance_private.semesters SET name=$3,start_month=$4,end_month=$5
+      WHERE owner=$1 AND id=$2 RETURNING id`,user.id,id,name,...months);
+    if (!updated) await createSemester(tx,user,id,name,months);
   }));
-  api.post('/subjects', mutation(async (tx,user,b)=>{
+  api.post('/semesters/:id/close',mutation(async (tx,user,_b,req)=>{
+    const closed=await row(tx,`UPDATE attendance_private.semesters SET is_active=false
+      WHERE owner=$1 AND id=$2 RETURNING id`,user.id,validateId(req.params.id));
+    if (!closed) throw failure(404,'Semester not found.');
+  }));
+  api.post('/subjects',mutation(async (tx,user,b)=>{
     const id=validateId(b.id),semesterId=validateId(b.semesterId),name=validateName(b.name);
     const target=b.target==null ? null : validateTarget(b.target);
-    if (!await row(tx,'SELECT 1 FROM attendance_private.semesters WHERE owner=$1 AND id=$2',user.id,semesterId)) throw failure(404,'Semester not found.');
+    const semester=await row(tx,'SELECT is_active FROM attendance_private.semesters WHERE owner=$1 AND id=$2',user.id,semesterId);
+    if (!semester) throw failure(404,'Semester not found.');
+    if (!semester.is_active) throw closedSemester();
     await tx.query(`INSERT INTO attendance_private.subjects (owner,id,semester_id,name,target) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT(owner,id) DO NOTHING`,[user.id,id,semesterId,name,target]);
   },{status:201}));
+  const subjectSemester=(tx,user,subjectId)=>row(tx,`SELECT m.is_active
+    FROM attendance_private.subjects s JOIN attendance_private.semesters m ON (m.owner,m.id)=(s.owner,s.semester_id)
+    WHERE s.owner=$1 AND s.id=$2`,user.id,subjectId);
+  const entrySemester=(tx,user,entryId)=>row(tx,`SELECT m.is_active
+    FROM attendance_private.entries e JOIN attendance_private.subjects s ON (s.owner,s.id)=(e.owner,e.subject_id)
+    JOIN attendance_private.semesters m ON (m.owner,m.id)=(s.owner,s.semester_id)
+    WHERE e.owner=$1 AND e.id=$2`,user.id,entryId);
   api.put('/entries/:id',mutation(async (tx,user,b,req)=>{
     const id=validateId(req.params.id),subjectId=validateId(b.subjectId),date=validateDate(b.date),status=b.status;
     if (status!=='present' && status!=='absent') throw failure(400,'Choose Present or Absent.');
-    if (!await row(tx,'SELECT 1 FROM attendance_private.subjects WHERE owner=$1 AND id=$2',user.id,subjectId)) throw failure(404,'Subject not found.');
+    const destination=await subjectSemester(tx,user,subjectId);
+    if (!destination) throw failure(404,'Subject not found.');
+    const original=await entrySemester(tx,user,id);
+    if (!destination.is_active || original?.is_active===false) throw closedSemester();
     await tx.query(`INSERT INTO attendance_private.entries (owner,id,subject_id,lesson_date,status) VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT(owner,id) DO UPDATE SET subject_id=excluded.subject_id,lesson_date=excluded.lesson_date,status=excluded.status`,[user.id,id,subjectId,date,status]);
   }));
   api.delete('/entries/:id',mutation(async (tx,user,_b,req)=>{
-    await tx.query('DELETE FROM attendance_private.entries WHERE owner=$1 AND id=$2',[user.id,validateId(req.params.id)]);
+    const id=validateId(req.params.id);
+    const original=await entrySemester(tx,user,id);
+    if (!original) return; // Idempotent and does not disclose another account's entries.
+    if (!original.is_active) throw closedSemester();
+    await tx.query('DELETE FROM attendance_private.entries WHERE owner=$1 AND id=$2',[user.id,id]);
   },{withBody:false}));
   api.patch('/settings',mutation(async (tx,user,b)=>{
     const target=validateTarget(b.target);
@@ -296,7 +335,7 @@ export async function createApp(options = {}) {
   api.use((error,_req,res,_next)=>{
     const status=error.type==='entity.too.large' ? 413 : error.type==='entity.parse.failed' ? 400 : error.status || 500;
     if (status===500) console.error('Attendance API request failed:',error.code || error.name);
-    res.status(status).json({error:status===500 ? 'Unexpected server error.' : status===413 ? 'Request too large.' : error.type==='entity.parse.failed' ? 'Invalid JSON request.' : error.message});
+    res.status(status).json({error:status===500 ? 'Unexpected server error.' : status===413 ? 'Request too large.' : error.type==='entity.parse.failed' ? 'Invalid JSON request.' : error.message,...(error.apiCode ? {code:error.apiCode} : {})});
   });
   if (options.fallback) app.use((req, res) => {
     // Express may trim the mount path; Next needs the untouched URL, including /.

@@ -46,7 +46,7 @@ test('attendance is scoped; retrying writes is safe; separate lessons on a singl
   const client=await setup(t), a=client(),b=client();
   await createUser(a,'a@example.com');await createUser(b,'b@example.com');
   const semesterId=randomUUID(),subjectId=randomUUID(),first=randomUUID(),second=randomUUID();
-  assert.deepEqual((await a('/data')).body,{semesters:[],subjects:[],entries:[],target:75});
+  assert.deepEqual((await a('/data')).body,{semesters:[],subjects:[],entries:[],target:75,semesterLifecycle:true});
   assert.equal((await a('/semesters',method('POST',{id:semesterId,name:'Semester 3'}))).status,201);
   assert.equal((await b('/subjects',method('POST',{id:subjectId,semesterId,name:'Math'}))).status,404);
   assert.equal((await a('/subjects',method('POST',{id:subjectId,semesterId,name:'Math',target:80}))).status,201);
@@ -90,13 +90,56 @@ test('semester month range is required for new clients, editable in place, and s
   // It is safe if offline clients independently generate the same record ID.
   const bRange={name:'Other account',startMonth:'2027-07',endMonth:'2027-09'};
   assert.equal((await b(url,method('PUT',bRange))).status,200);
-  assert.deepEqual((await a('/data')).body.semesters,[{id,...valid}]);
+  assert.deepEqual((await a('/data')).body.semesters,[{id,...valid,isActive:true}]);
   const edit={name:'Shortened semester',startMonth:'2027-04',endMonth:'2027-04'};
   assert.equal((await a(url,method('PUT',edit))).status,200);
   const updated=(await a('/data')).body;
-  assert.deepEqual(updated.semesters,[{id,...edit}]);
+  assert.deepEqual(updated.semesters,[{id,...edit,isActive:true}]);
   assert.deepEqual(updated.entries,[{id:entryId,subjectId,date:'2027-02-01',status:'present'}]);
-  assert.deepEqual((await b('/data')).body.semesters,[{id,...bRange}]);
+  assert.deepEqual((await b('/data')).body.semesters,[{id,...bRange,isActive:true}]);
+});
+
+test('one active semester per account under concurrent submits; closed semesters and their data stay read-only',async t=>{
+  const client=await setup(t), a=client(),b=client();
+  await createUser(a,'active-a@example.com');await createUser(b,'active-b@example.com');
+  const firstId=randomUUID(), secondId=randomUUID();
+  const range={name:'Spring semester',startMonth:'2027-01',endMonth:'2027-06'};
+  const close=id=>'/semesters/'+id+'/close';
+  const request=id=>a('/semesters/'+id,method('PUT',range));
+  const competing=await Promise.all([request(firstId),request(secondId)]);
+  assert.deepEqual(competing.map(r=>r.status).sort(),[200,409]);
+  assert.equal(competing.find(r=>r.status===409).body.code,'ACTIVE_SEMESTER_EXISTS');
+  const active=(await a('/data')).body.semesters[0];
+  const nextId=active.id===firstId?secondId:firstId;
+  assert.equal(active.isActive,true);
+  assert.equal((await a('/semesters',method('POST',{id:nextId,name:'Legacy request'}))).status,409);
+  assert.equal((await b(close(active.id),method('POST',{}))).status,404);
+  assert.equal((await a('/data')).body.semesters[0].isActive,true);
+  const oldSubject=randomUUID(),newSubject=randomUUID(),oldEntry=randomUUID();
+  const oldLesson={subjectId:oldSubject,date:'2027-02-01',status:'present'};
+  assert.equal((await a('/subjects',method('POST',{id:oldSubject,semesterId:active.id,name:'Math'}))).status,201);
+  assert.equal((await a('/entries/'+oldEntry,method('PUT',oldLesson))).status,200);
+  assert.equal((await a(close(active.id),method('POST',{}))).status,200);
+  assert.equal((await a(close(active.id),method('POST',{}))).status,200);
+  assert.equal((await a('/semesters/'+active.id,method('PUT',{...range,name:'Renamed past semester'}))).status,200);
+  assert.deepEqual((await a('/data')).body.semesters,[{id:active.id,...range,name:'Renamed past semester',isActive:false}]);
+  assert.equal((await request(nextId)).status,200);
+  assert.equal((await a('/subjects',method('POST',{id:newSubject,semesterId:nextId,name:'Science'}))).status,201);
+  for (const rejected of [
+    await a('/subjects',method('POST',{id:randomUUID(),semesterId:active.id,name:'French'})),
+    await a('/entries/'+randomUUID(),method('PUT',oldLesson)),
+    await a('/entries/'+oldEntry,method('PUT',{...oldLesson,status:'absent'})),
+    await a('/entries/'+oldEntry,method('PUT',{...oldLesson,subjectId:newSubject})),
+    await a('/entries/'+oldEntry,method('DELETE')),
+  ]) {
+    assert.equal(rejected.status,409);
+    assert.equal(rejected.body.code,'SEMESTER_CLOSED');
+  }
+  const data=(await a('/data')).body;
+  assert.deepEqual(data.entries,[{id:oldEntry,...oldLesson}]);
+  assert.equal(data.semesters.find(s=>s.id===nextId).isActive,true);
+  assert.equal((await b('/semesters',method('POST',{id:nextId,name:'Other account'}))).status,201);
+  assert.deepEqual((await b('/data')).body.semesters,[{id:nextId,name:'Other account',startMonth:null,endMonth:null,isActive:true}]);
 });
 
 test('admin can suspend and reactivate members, revokes older sessions, has no user attendance access',async t=>{
@@ -158,6 +201,33 @@ test('rerunning migrations preserves data and bootstrap never promotes an existi
       [{name:'Legacy semester',start_month:null,end_month:null}]);
     assert.equal((await db.query("SELECT role FROM attendance_private.users WHERE email='x@example.com'")).rows[0].role,'user');
   } finally { await new Promise(resolve=>server.close(resolve));await app.locals.closeAttendance();await db.close(); }
+});
+
+test('migration activates only the newest legacy semester once and preserves fully closed accounts on restart',async ()=>{
+  const db=new PGlite();
+  let app;
+  try {
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    // Simulate populated semesters from the previous release.
+    await db.exec('ALTER TABLE attendance_private.semesters DROP COLUMN is_active');
+    const owner=randomUUID(),otherOwner=randomUUID(), first=randomUUID(),latest=randomUUID(),other=randomUUID();
+    for (const [id,email] of [[owner,'legacy-a@example.com'],[otherOwner,'legacy-b@example.com']]) {
+      await db.query('INSERT INTO attendance_private.users(id,email,password) VALUES ($1,$2,$3)',[id,email,'legacy-test-not-a-password']);
+    }
+    for (const [o,id,created_at] of [[owner,first,'2026-01-10T01:00:00Z'],[owner,latest,'2026-09-10T01:00:00Z'],[otherOwner,other,'2026-06-10T01:00:00Z']]) {
+      await db.query('INSERT INTO attendance_private.semesters(owner,id,name,created_at) VALUES ($1,$2,$3,$4)',[o,id,'Legacy',created_at]);
+    }
+    await app.locals.closeAttendance();
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    const actives=await db.query('SELECT id FROM attendance_private.semesters WHERE is_active');
+    assert.deepEqual(new Set(actives.rows.map(r=>r.id)),new Set([latest,other]));
+    await assert.rejects(db.query('UPDATE attendance_private.semesters SET is_active=true WHERE id=$1',[first]),{code:'23505'});
+    await db.query('UPDATE attendance_private.semesters SET is_active=false WHERE owner=$1',[owner]);
+    await app.locals.closeAttendance();
+    app=await createApp({db,secure:false,adminEmail:'',adminPassword:''});
+    assert.deepEqual((await db.query('SELECT id FROM attendance_private.semesters WHERE is_active')).rows,[{id:other}]);
+    assert.equal((await db.query('SELECT id FROM attendance_private.semesters')).rows.length,3);
+  } finally { if(app)await app.locals.closeAttendance();await db.close(); }
 });
 
 test('migration removes public/client-role visibility from the attendance schema',async ()=>{

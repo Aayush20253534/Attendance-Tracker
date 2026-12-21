@@ -250,3 +250,13 @@ dialog .actions .btn{width:100%}
 @media(max-width:375px){
   .semester-months{grid-template-columns:1fr;gap:.48rem}
 }
+
+.semester-state{display:inline-flex;align-items:center;justify-content:center;flex:none;white-space:nowrap;border-radius:999px;padding:.25rem .55rem;font-size:.76rem;font-weight:800;color:var(--muted);background:#edf0f7}
+.semester-state.active,.semester-state.is-active{color:var(--green);background:var(--mint)}
+.semester-active-card{gap:.7rem}
+.semester-active-card .identity{align-items:flex-start}
+.semester-active-card .identity strong{overflow-wrap:anywhere}
+.semester-actions{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}
+.semester-actions .btn{flex:0 0 auto}
+
+.page > .notice[role=status]{grid-column:1/-1;flex-wrap:wrap}
