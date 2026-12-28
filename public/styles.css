@@ -273,9 +273,9 @@ dialog .actions .btn{width:100%}
 .daily-mark-actions{display:grid;gap:.4rem}
 
 /* Subject and semester filters belong above the calendar, side by side. */
-.history-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;min-width:0}
-.history-pickers>.field{min-width:0}
-.history-pickers select{min-width:0;text-overflow:ellipsis}
+.history-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:.55rem;min-width:0}
+.history-pickers .field{min-width:0;align-content:start;grid-template-rows:auto auto}
+.history-pickers select{min-width:0;height:44px;text-overflow:ellipsis}
 .history-legend{display:flex;gap:.85rem;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.8rem}
 .history-legend .identity{gap:.35rem}
 .calendar .day::before,.calendar .day::after{content:none}
